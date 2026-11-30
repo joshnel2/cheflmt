@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · Communication Central</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="page">
+    <div class="section-head"><h2>Settings</h2></div>
+    <div class="settings">
+      <nav class="side-nav" aria-label="Settings sections">
+        <a href="#profile">Profile &amp; agent</a>
+        <a href="#claude">Connect Claude</a>
+        <a href="#sources">Sources &amp; agents</a>
+        <a href="#rules">Approval rules</a>
+        <a href="#routines">Routines</a>
+        <a href="#usage">Usage</a>
+        <a href="#activity">Activity log</a>
+        <a href="#security">Password</a>
+      </nav>
+      <div>
+        <section class="panel" id="profile">
+          <h2>Profile &amp; agent</h2>
+          <p class="muted">Name your agent and set the clock your morning brief runs on.</p>
+          <form id="profile-form">
+            <div class="form-grid">
+              <div class="field"><label for="p-name">Your name</label><input id="p-name" type="text" required></div>
+              <div class="field"><label for="p-agent">Agent name</label><input id="p-agent" type="text" required></div>
+              <div class="field"><label for="p-tz">Timezone</label><select id="p-tz"></select></div>
+              <div class="field"><label for="p-accounts">Key accounts (comma-separated)</label><input id="p-accounts" type="text" placeholder="Nathan's, Smithfield, …"></div>
+            </div>
+            <button class="btn primary">Save profile</button>
+          </form>
+        </section>
+
+        <section class="panel" id="claude">
+          <h2>Connect Claude to <span class="agent-name">Fred</span></h2>
+          <p class="muted">Use Communication Central from Claude on the web, desktop or your phone. Claude only ever sees your data, and anything outbound waits for your OK here.</p>
+          <div class="secret"><code id="mcp-url"></code><button class="btn small" data-copy="#mcp-url">Copy</button></div>
+          <h3 class="mt12">Claude apps (web, desktop, mobile)</h3>
+          <ol class="steps">
+            <li>In Claude, open <strong>Settings → Connectors</strong> and choose <strong>Add custom connector</strong>.</li>
+            <li>Name it <strong class="agent-name">Fred</strong> and paste the URL above.</li>
+            <li>Click <strong>Connect</strong>. You'll be sent here to sign in and approve.</li>
+            <li>In a chat, turn the connector on and ask: <em>"What's in my morning brief?"</em></li>
+          </ol>
+          <h3 class="mt12">Claude Code or other clients (token)</h3>
+          <p class="muted small">Create a personal token and send it as <code>Authorization: Bearer …</code>. Tokens are shown once.</p>
+          <form id="token-form" class="row gap"><input id="token-name" type="text" placeholder="Token name, e.g. Claude Code on my Mac" required><button class="btn">Create token</button></form>
+          <div id="new-token"></div>
+          <ul class="list" id="tokens"></ul>
+        </section>
+
+        <section class="panel" id="sources">
+          <h2>Sources &amp; agents</h2>
+          <p class="muted">Each source is one account your agents feed in (Outlook, Gmail, Fulfil…). Agents get their own key, limited to the sources you pick. Communication Central never stores your email passwords.</p>
+          <ul class="list" id="connectors"></ul>
+          <details class="mt12"><summary><strong>Add a source</strong></summary>
+            <form id="connector-form" class="mt12">
+              <div class="form-grid">
+                <div class="field"><label for="c-pick">Start from</label><select id="c-pick"></select></div>
+                <div class="field"><label for="c-label">Label</label><input id="c-label" type="text" required></div>
+                <div class="field"><label for="c-slug">Short id (used by agents)</label><input id="c-slug" type="text" required pattern="[a-z0-9-]+"></div>
+                <div class="field"><label for="c-scope">Work or personal</label><select id="c-scope"><option value="work">Work</option><option value="personal">Personal</option></select></div>
+              </div>
+              <button class="btn primary">Add source</button>
+            </form>
+          </details>
+          <h3 class="mt12">Agent keys</h3>
+          <p class="muted small">Give one key to each agent (for example a Grok Bot agent reading Outlook). It can only push to the sources you tick, only for you.</p>
+          <form id="key-form">
+            <div class="field"><label for="k-name">Agent name</label><input id="k-name" type="text" placeholder="e.g. Outlook agent" required></div>
+            <div class="field"><label>Allowed sources</label><div class="check-list" id="k-sources"></div></div>
+            <button class="btn">Create agent key</button>
+          </form>
+          <div id="new-key"></div>
+          <ul class="list" id="keys"></ul>
+        </section>
+
+        <section class="panel" id="rules">
+          <h2>Approval rules</h2>
+          <p class="muted">By default nothing is sent, accepted, declined or archived under your name without your yes. You can loosen this per action type.</p>
+          <form id="rules-form"><div class="check-list" id="auto"></div><button class="btn mt12">Save rules</button></form>
+        </section>
+
+        <section class="panel" id="routines">
+          <h2>Routines</h2>
+          <p class="muted"><span class="agent-name">Fred</span> does the thinking inside Claude and saves the results here. In Claude, create a scheduled task for each routine below (with the connector turned on) and paste in its prompt.</p>
+          <div id="routine-list"></div>
+        </section>
+
+        <section class="panel" id="usage">
+          <h2>Usage</h2>
+          <p class="muted">What Claude and your agents did on your account in the last 30 days.</p>
+          <div id="usage-table"></div>
+        </section>
+
+        <section class="panel" id="activity">
+          <h2>Activity log</h2>
+          <p class="muted">Every agent push, Claude action and sign-in on your account.</p>
+          <ul class="list" id="log"></ul>
+        </section>
+
+        <section class="panel" id="security">
+          <h2>Password</h2>
+          <form id="pw-form" class="form-grid">
+            <div class="field"><label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required></div>
+            <div class="field"><label for="pw-new">New password (12+ characters)</label><input id="pw-new" type="password" autocomplete="new-password" minlength="12" required></div>
+            <div><button class="btn primary">Change password</button></div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="/js/settings.js"></script>
+</body>
+</html>

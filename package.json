@@ -1,0 +1,27 @@
+{
+  "name": "communication-central",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Communication Central: a personal, multi-user AI agent dashboard for Chef LMT Foods (agent: Fred).",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node server.js",
+    "migrate": "node scripts/migrate.js",
+    "seed": "node scripts/seed.js",
+    "create-user": "node scripts/create-user.js",
+    "demo-agent": "node scripts/demo-agent.js",
+    "run-jobs": "node scripts/run-jobs.js",
+
+    "test": "node --test test/app.test.js"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.0.0",
+    "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.0"
+  }
+}

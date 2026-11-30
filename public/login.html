@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Communication Central</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <div class="brand-mark">CC</div>
+    <h1>Communication Central</h1>
+    <p class="muted">Sign in to your dashboard and your agent.</p>
+    <div id="error" class="err-box hidden" role="alert"></div>
+    <form id="login" novalidate>
+      <div class="field">
+        <label for="email">Username or email</label>
+        <input id="email" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+      </div>
+      <button class="btn primary" type="submit" id="go">Sign in</button>
+    </form>
+    <p class="auth-foot">Chef LMT Foods · Bran-Zan · Valley Food Storage<br>Your data is private to you.</p>
+  </main>
+  <script type="module" src="/js/login.js"></script>
+</body>
+</html>
