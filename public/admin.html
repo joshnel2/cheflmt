@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Admin · Communication Central</title>
+  <title>Admin · Dashboard</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&display=swap">
@@ -11,7 +11,7 @@
 </head>
 <body>
   <main class="page">
-    <div class="section-head"><h2>Admin</h2><span class="muted small">Connector health and costs only. People's messages and files are never shown here.</span></div>
+    <div class="section-head"><h2>Admin</h2><span class="muted small">People and source health only. Everyone's data is encrypted with their own password; admins can't read it.</span></div>
 
     <section class="panel">
       <h2>People</h2>
@@ -24,7 +24,7 @@
       <form id="add-user">
         <div class="form-grid">
           <div class="field"><label for="u-name">Full name</label><input id="u-name" type="text" required></div>
-          <div class="field"><label for="u-email">Username or email (used to sign in)</label><input id="u-email" type="text" required></div>
+          <div class="field"><label for="u-email">Username (used to sign in, e.g. jonathan)</label><input id="u-email" type="text" required pattern="[a-z0-9][a-z0-9._-]{2,39}"></div>
           <div class="field"><label for="u-agent">Agent name</label><input id="u-agent" type="text" value="Fred" required></div>
           <div class="field"><label for="u-tz">Timezone</label><input id="u-tz" type="text" value="America/New_York"></div>
           <div class="field"><label for="u-pass">One-time password (12+ characters)</label><input id="u-pass" type="text" minlength="12" required></div>
@@ -40,13 +40,8 @@
     </section>
 
     <section class="panel">
-      <h2>Activity (30 days)</h2>
-      <table class="data" id="jobs"></table>
-    </section>
-
-    <section class="panel">
       <h2>Integration plan</h2>
-      <p class="muted">From the Chef LMT Claude Systems Integration Plan. Update status as systems come online.</p>
+      <p class="muted">From the Chef LMT Claude Systems Integration Plan (src/catalog.js).</p>
       <table class="data" id="catalog"></table>
     </section>
   </main>

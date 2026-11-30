@@ -2,14 +2,15 @@
 // with a per-user bearer token (OAuth access token or personal token) and only sees that user's data.
 import { TOOLS, runTool } from './tools.js';
 import { HOUSE_RULES } from './template.js';
-import { userFromAccessToken, log } from './auth.js';
+import { accountFromToken } from './accounts.js';
 import { json, send, readJson, bearer, baseUrl, HttpError } from './http.js';
 
 const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
-function instructions(user) {
+function instructions(acct) {
+  const user = acct.user;
   return [
-    `You are ${user.agent_name}, ${user.name}'s personal agent at Chef LMT Foods, working from their Communication Central data.`,
+    `You are ${user.agent_name}, ${user.name}'s personal agent at Chef LMT Foods, working from their personal and business dashboard.`,
     'House rules:',
     ...HOUSE_RULES.map((r) => `- ${r}`),
     'Use draft_reply, propose_calendar_action and propose_contact_cleanup for anything outbound or destructive: they only queue an approval.',
@@ -26,7 +27,8 @@ function error(id, code, message) {
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
 
-async function handleMessage(user, msg) {
+async function handleMessage(acct, msg) {
+  const user = acct.user;
   const { id, method, params = {} } = msg || {};
   const isNotification = id === undefined;
   if (!msg || msg.jsonrpc !== '2.0' || typeof method !== 'string') return error(id, -32600, 'Invalid request');
@@ -36,8 +38,8 @@ async function handleMessage(user, msg) {
       return result(id, {
         protocolVersion: v,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'communication-central', title: `${user.agent_name} · Communication Central`, version: '0.1.0' },
-        instructions: instructions(user),
+        serverInfo: { name: 'chef-lmt-dashboard', title: `${user.agent_name} · Dashboard`, version: '0.2.0' },
+        instructions: instructions(acct),
       });
     }
     case 'ping':
@@ -55,8 +57,7 @@ async function handleMessage(user, msg) {
     case 'tools/call': {
       const name = params.name;
       try {
-        const out = await runTool(user, name, params.arguments || {}, { via: 'mcp' });
-        await log(user.id, 'mcp', user.id, 'tool_call', { tool: name });
+        const out = await runTool(acct, name, params.arguments || {}, { via: 'mcp' });
         return result(id, {
           content: [{ type: 'text', text: JSON.stringify(out, null, 1) }],
           structuredContent: Array.isArray(out) ? { results: out } : out && typeof out === 'object' ? out : { value: out },
@@ -76,9 +77,9 @@ async function handleMessage(user, msg) {
 
 export async function handleMcp(req, res) {
   const base = baseUrl(req);
-  const auth = await userFromAccessToken(bearer(req));
+  const auth = await accountFromToken(bearer(req));
   if (!auth) {
-    return json(res, { error: 'unauthorized', error_description: 'Sign in to Communication Central to connect.' }, 401, {
+    return json(res, { error: 'unauthorized', error_description: 'Sign in to your dashboard to connect.' }, 401, {
       'WWW-Authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`,
     });
   }
@@ -96,7 +97,7 @@ export async function handleMcp(req, res) {
   const msgs = batch ? body : [body];
   const out = [];
   for (const m of msgs) {
-    const r = await handleMessage(auth.user, m);
+    const r = await handleMessage(auth, m);
     if (r) out.push(r);
   }
   if (!out.length) return send(res, 202, '');

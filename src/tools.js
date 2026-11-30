@@ -19,14 +19,14 @@ export const TOOLS = [
       limit: int('Max results (default 20, max 100).'),
     }, ['query']),
     readOnly: true,
-    run: (u, a) => data.search(u.id, a.query, a),
+    run: (u, a) => data.search(u, a.query, a),
   },
   {
     name: 'get_item',
     description: 'Read one ingested item in full (an email, event, contact, meeting, etc.) by its id from search results.',
     input_schema: obj({ id: int('Item id') }, ['id']),
     readOnly: true,
-    run: (u, a) => data.getItem(u.id, a.id),
+    run: (u, a) => data.getItem(u, a.id),
   },
   {
     name: 'today_at_a_glance',
@@ -45,7 +45,7 @@ export const TOOLS = [
     readOnly: true,
     run: async (u, a) => {
       const kind = a.kind || 'morning';
-      const b = a.date ? await data.briefFor(u.id, kind, a.date) : await data.latestBrief(u.id, kind);
+      const b = a.date ? await data.briefFor(u, kind, a.date) : await data.latestBrief(u, kind);
       return b || { message: 'No brief yet. Briefs are written each morning before 7am once data is flowing.' };
     },
   },
@@ -54,14 +54,14 @@ export const TOOLS = [
     description: 'Emails flagged as needing the person, with a one-line summary, why, and a suggested draft reply.',
     input_schema: obj({ limit: int('Max items (default 15).') }),
     readOnly: true,
-    run: (u, a) => data.priorityInbox(u.id, a.limit),
+    run: (u, a) => data.priorityInbox(u, a.limit),
   },
   {
     name: 'list_calendar',
     description: 'Work and personal calendar events in a time range (default: next 7 days), with overlaps marked in conflicts_with.',
     input_schema: obj({ from: str('ISO date/time start'), to: str('ISO date/time end') }),
     readOnly: true,
-    run: (u, a) => data.calendar(u.id, a),
+    run: (u, a) => data.calendar(u, a),
   },
   {
     name: 'list_messages',
@@ -73,21 +73,21 @@ export const TOOLS = [
       limit: int('Max (default 40, max 200)'),
     }),
     readOnly: true,
-    run: (u, a) => data.messages(u.id, { kind: a.kind, scope: a.scope, unread: a.unread_only, limit: a.limit }),
+    run: (u, a) => data.messages(u, { kind: a.kind, scope: a.scope, unread: a.unread_only, limit: a.limit }),
   },
   {
     name: 'list_contacts',
     description: "The person's contacts (Apple, Outlook, Gmail), optionally filtered by name, email or company.",
     input_schema: obj({ query: str('Optional name, email or company'), limit: int('Max (default 100)') }),
     readOnly: true,
-    run: (u, a) => data.contacts(u.id, a),
+    run: (u, a) => data.contacts(u, a),
   },
   {
     name: 'personal_and_family',
     description: 'Upcoming personal items: family calendars, travel, events and home items. Private to this person.',
     input_schema: obj({}),
     readOnly: true,
-    run: (u) => data.family(u.id),
+    run: (u) => data.family(u),
   },
   {
     name: 'key_accounts',
@@ -101,14 +101,14 @@ export const TOOLS = [
     description: 'Business metrics series pushed by agents (e.g. Fulfil for Valley Food Storage), plus cold-storage inventory and open deductions.',
     input_schema: obj({}),
     readOnly: true,
-    run: async (u) => ({ metrics: await data.metrics(u.id), inventory: await data.inventory(u.id), deductions: await data.deductions(u.id) }),
+    run: async (u) => ({ metrics: await data.metrics(u), inventory: await data.inventory(u), deductions: await data.deductions(u) }),
   },
   {
     name: 'list_todos',
     description: "The person's open to-dos and reminders with due dates.",
     input_schema: obj({ include_done: { type: 'boolean' } }),
     readOnly: true,
-    run: (u, a) => data.listTodos(u.id, { includeDone: !!a.include_done }),
+    run: (u, a) => data.listTodos(u, { includeDone: !!a.include_done }),
   },
   {
     name: 'add_todo',
@@ -120,14 +120,14 @@ export const TOOLS = [
       scope: { type: 'string', enum: ['work', 'personal'] },
       item_id: int('Optional: the email or meeting this came from (links it on the dashboard)'),
     }, ['title']),
-    run: (u, a, ctx) => data.addTodo(u.id, { ...a, source: a.item_id ? 'claude' : ctx.via }, [ctx.via, u.id]),
+    run: (u, a, ctx) => data.addTodo(u, { ...a, source: a.item_id ? 'claude' : ctx.via }, ctx.via),
   },
   {
     name: 'list_untriaged_email',
     description: 'Inbound emails from the last 7 days that have not been triaged yet, with their text. Use this for the priority-inbox routine: flag the ones that need the person with flag_email, add to-dos with add_todo, then mark_triaged the rest.',
     input_schema: obj({ limit: int('Max emails (default 25, max 50)') }),
     readOnly: true,
-    run: (u, a) => data.untriagedEmails(u.id, a.limit),
+    run: (u, a) => data.untriagedEmails(u, a.limit),
   },
   {
     name: 'flag_email',
@@ -139,13 +139,13 @@ export const TOOLS = [
       draft_reply: str('Optional short reply in their voice'),
       score: int('0-100 priority'),
     }, ['item_id', 'summary']),
-    run: (u, a, ctx) => data.flagItem(u.id, a, [ctx.via, u.id]),
+    run: (u, a, ctx) => data.flagItem(u, a, ctx.via),
   },
   {
     name: 'mark_triaged',
     description: 'Mark emails as looked at so they are not triaged again (use for the ones that do not need the person).',
     input_schema: obj({ item_ids: { type: 'array', items: { type: 'integer' }, description: 'Email ids' } }, ['item_ids']),
-    run: (u, a) => data.markTriaged(u.id, a.item_ids),
+    run: (u, a) => data.markTriaged(u, a.item_ids),
   },
   {
     name: 'save_brief',
@@ -157,41 +157,41 @@ export const TOOLS = [
       date: str('Optional YYYY-MM-DD (default: today in their timezone)'),
       based_on_ids: { type: 'array', items: { type: 'integer' }, description: 'Ids of the items the brief was based on' },
     }, ['markdown']),
-    run: (u, a, ctx) => data.saveBrief(u, a, [ctx.via, u.id]),
+    run: (u, a, ctx) => data.saveBrief(u, a, ctx.via),
   },
   {
     name: 'complete_todo',
     description: 'Mark one of the person\'s to-dos done.',
     input_schema: obj({ id: int('To-do id') }, ['id']),
-    run: (u, a) => data.updateTodo(u.id, a.id, { done: true }),
+    run: (u, a) => data.updateTodo(u, a.id, { done: true }),
   },
   {
     name: 'meetings_follow_up',
     description: 'Recent meetings with their summaries and action items.',
     input_schema: obj({}),
     readOnly: true,
-    run: (u) => data.meetings(u.id),
+    run: (u) => data.meetings(u),
   },
   {
     name: 'waiting_on',
     description: 'Emails the person sent more than 2 days ago that have had no reply.',
     input_schema: obj({}),
     readOnly: true,
-    run: (u) => data.waitingOn(u.id),
+    run: (u) => data.waitingOn(u),
   },
   {
     name: 'list_files',
     description: 'Files the person uploaded or agents ingested.',
     input_schema: obj({ limit: int('Max files') }),
     readOnly: true,
-    run: (u, a) => data.listFiles(u.id, a.limit),
+    run: (u, a) => data.listFiles(u, a.limit),
   },
   {
     name: 'read_file',
     description: 'Read the extracted text of one file by id.',
     input_schema: obj({ id: int('File id') }, ['id']),
     readOnly: true,
-    run: (u, a) => data.readFileText(u.id, a.id),
+    run: (u, a) => data.readFileText(u, a.id),
   },
   {
     name: 'draft_reply',
@@ -206,7 +206,7 @@ export const TOOLS = [
     run: async (u, a, ctx) => {
       let subject = a.subject;
       if (a.item_id) {
-        const it = await data.getItem(u.id, a.item_id);
+        const it = await data.getItem(u, a.item_id);
         subject = subject || `Re: ${it.title}`;
       } else if (!a.to || !a.to.length) throw new HttpError(400, 'A new email needs at least one recipient.');
       return data.createApproval(u, {
@@ -234,7 +234,7 @@ export const TOOLS = [
       let title = a.title;
       if (a.action !== 'create_event') {
         if (!a.item_id) throw new HttpError(400, 'item_id is required to accept or decline.');
-        const ev = await data.getItem(u.id, a.item_id);
+        const ev = await data.getItem(u, a.item_id);
         title = ev.title;
       }
       const verb = { accept_event: 'Accept', decline_event: 'Decline', create_event: 'Create' }[a.action];
@@ -275,7 +275,7 @@ export const TOOLS = [
     description: 'Actions waiting for the person\'s OK (or recently decided ones).',
     input_schema: obj({ status: { type: 'string', enum: ['pending', 'approved', 'done', 'rejected', 'failed', 'all'] } }),
     readOnly: true,
-    run: (u, a) => data.listApprovals(u.id, a.status || 'pending'),
+    run: (u, a) => data.listApprovals(u, a.status || 'pending'),
   },
 ];
 

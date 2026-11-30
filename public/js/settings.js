@@ -43,9 +43,9 @@ async function loadSources() {
     <button class="btn small ghost" data-pause="${c.id}" data-paused="${c.status === 'paused'}">${c.status === 'paused' ? 'Resume' : 'Pause'}</button></li>`).join('')
     : '<li class="muted">No sources yet. Add your first one below.</li>';
   $('#k-sources').innerHTML = conn.connectors.map((c) => `<label><input type="checkbox" value="${c.id}"> ${esc(c.label)}</label>`).join('') || '<span class="muted small">Add a source first.</span>';
-  const names = Object.fromEntries(conn.connectors.map((c) => [c.id, c.label]));
+  const names = Object.fromEntries(conn.connectors.map((c) => [c.slug, c.label]));
   $('#keys').innerHTML = conn.keys.map((k) => `<li><div class="main"><span class="title">${esc(k.name)}</span>
-    <div class="meta"><code>${esc(k.prefix)}…</code> <span>${k.connector_ids.map((id) => esc(names[id] || id)).join(', ')}</span> · <span>used ${esc(ago(k.last_used_at))}</span>
+    <div class="meta"><code>${esc(k.prefix)}…</code> <span>${(k.connectors || []).map((s) => esc(names[s] || s)).join(', ')}</span> · <span>used ${esc(ago(k.last_used_at))}</span>
     ${k.revoked_at ? '<span class="chip bad">revoked</span>' : ''}</div></div>
     ${k.revoked_at ? '' : `<button class="btn small danger" data-revoke-key="${k.id}">Revoke</button>`}</li>`).join('');
   $('#tokens').innerHTML = conn.tokens.map((t) => `<li><div class="main"><span class="title">${esc(t.name || (t.kind === 'oauth' ? 'Claude connector' : 'Token'))}</span>

@@ -124,7 +124,7 @@ export function topbar(active) {
   const el = document.createElement('header');
   el.className = 'topbar';
   el.innerHTML = `
-    <a class="brand" href="/"><span class="brand-mark">CC</span><span class="brand-text"><strong>Communication Central</strong><small>${esc(me.org.name)}</small></span></a>
+    <a class="brand" href="/"><span class="brand-mark">LMT</span><span class="brand-text"><strong>Dashboard</strong><small>${esc(me.org.name)}</small></span></a>
     <nav>
       <a href="/" class="${active === 'home' ? 'on' : ''}">Dashboard</a>
       <a href="/settings" class="${active === 'settings' ? 'on' : ''}">Settings</a>

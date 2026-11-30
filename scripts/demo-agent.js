@@ -91,6 +91,6 @@ const byConnector = new Map();
 for (const [slug, items] of pushes) byConnector.set(slug, [...(byConnector.get(slug) || []), ...items]);
 for (const [slug, items] of byConnector) {
   const r = await api('/api/agent/items', { connector: slug, items });
-  console.log(`  ${slug}: ${r.inserted} new, ${r.updated} updated`);
+  console.log(`  ${slug}: ${r.received} items sent`);
 }
-console.log('Done. Open the dashboard to see it. Run `npm run run-jobs -- --force` to triage and write the morning brief.');
+console.log('Done. Open the dashboard to see it (agent data is merged in the next time you load it).');

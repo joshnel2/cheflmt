@@ -1,4 +1,4 @@
-// Prompts each person schedules in Claude (Claude app → scheduled tasks), using their Communication Central connector.
+// Prompts each person schedules in Claude (Claude app → scheduled tasks), using their dashboard connector.
 // Claude does the thinking on its side and writes results back through the MCP tools.
 
 export function routines(user) {

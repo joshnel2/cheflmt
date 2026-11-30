@@ -18,7 +18,7 @@ const W = {}; // window renderers
     $('#pulse').classList.add('off');
     $('#ask-note').innerHTML = `Claude isn't connected to ${esc(me.user.agent_name)} yet. <a href="/settings#claude">Connect it in Settings</a> (takes a minute).`;
   } else {
-    $('#ask-note').textContent = `Opens Claude, which answers from your Communication Central data through the ${me.user.agent_name} connector.`;
+    $('#ask-note').textContent = `Opens Claude, which answers from your dashboard through the ${me.user.agent_name} connector.`;
   }
   renderGrid();
   loadGlance();
