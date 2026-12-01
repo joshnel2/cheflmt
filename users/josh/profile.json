@@ -1,0 +1,26 @@
+{
+ "username": "josh",
+ "name": "Josh Nelson",
+ "role": "admin",
+ "agent_name": "Fred",
+ "timezone": "America/New_York",
+ "layout": [
+  "brief",
+  "messages",
+  "calendar",
+  "priority",
+  "todos",
+  "approvals"
+ ],
+ "settings": {
+  "key_accounts": [],
+  "auto_approve": []
+ },
+ "connectors": [],
+ "agent_keys": [],
+ "tokens": [],
+ "keyring": null,
+ "password_hash": "pbkdf2-sha256$210000$aM7FijL+DRY6YoMnEIKvXw==$pd/LadItqt0PgtBZznX5p9SljaI8+inkrN9y/OqYWIY=",
+ "created_at": "2026-12-01T15:16:44.682Z",
+ "disabled_at": null
+}
