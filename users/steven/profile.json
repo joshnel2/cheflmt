@@ -1,0 +1,143 @@
+{
+ "username": "steven",
+ "name": "Steven Marlowe",
+ "role": "user",
+ "agent_name": "Fred",
+ "timezone": "America/New_York",
+ "layout": [
+  "brief",
+  "messages",
+  "calendar",
+  "priority",
+  "todos",
+  "approvals"
+ ],
+ "settings": {
+  "key_accounts": [
+   "Nathan's",
+   "Smithfield",
+   "Monogram",
+   "Fillo Factory",
+   "Valley"
+  ],
+  "auto_approve": []
+ },
+ "connectors": [
+  {
+   "slug": "outlook-work",
+   "label": "Microsoft 365 / Outlook (work)",
+   "scope": "work",
+   "system": "Microsoft 365",
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "teams",
+   "label": "Teams",
+   "scope": "work",
+   "system": "Microsoft 365",
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "sharepoint",
+   "label": "SharePoint files",
+   "scope": "work",
+   "system": "SharePoint",
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "gmail",
+   "label": "Gmail (personal)",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "yahoo",
+   "label": "Yahoo Mail (personal, forwarded)",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "google-calendar",
+   "label": "Google Calendar",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "icloud-calendar",
+   "label": "iCloud / Apple Calendar",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "apple-contacts",
+   "label": "Apple Contacts",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "claude-meetings",
+   "label": "Claude Meetings",
+   "scope": "work",
+   "system": "Claude",
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "fulfil",
+   "label": "Fulfil ERP (Valley Food Storage)",
+   "scope": "work",
+   "system": "Fulfil",
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "created_at": "2026-12-01T15:16:45.903Z"
+  }
+ ],
+ "agent_keys": [],
+ "tokens": [],
+ "keyring": null,
+ "password_hash": "pbkdf2-sha256$210000$zDATrtb866EG3slC1sKTtQ==$VMYZLElR9KgT72HHk4IvTFG11g6BB842SKMtmTtkPLs=",
+ "created_at": "2026-12-01T15:16:45.903Z",
+ "disabled_at": null
+}
