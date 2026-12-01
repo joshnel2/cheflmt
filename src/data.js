@@ -1,7 +1,7 @@
 // Everything the dashboard, the MCP server and agents read or change in one person's data.
 // `acct` is always { user (profile), keys } for ONE person; nothing here can reach anyone else's file.
 import { HttpError } from './http.js';
-import { load, change, logActivity, nextId, putBrief, addToOutbox } from './store.js';
+import { load, change, logActivity, nextId, putBrief, addToOutbox, upsertItems, meetingTodos } from './store.js';
 import { CATALOG, PILOTS } from './catalog.js';
 
 const lim = (n, d = 20, max = 100) => Math.max(1, Math.min(max, parseInt(n, 10) || d));
@@ -106,8 +106,8 @@ export async function priorityInbox(acct, limit = 15) {
   const flags = d.flags.filter((f) => f.kind === 'priority' && !f.resolved_at);
   const rows = flags.map((f) => {
     const i = d.items.find((x) => x.id === f.item_id && live(x));
-    return i && { flag_id: f.id, summary: f.summary, reason: f.reason, draft_reply: f.draft_reply, score: f.score, id: i.id, title: i.title, author: i.author, occurred_at: i.occurred_at, scope: i.scope, source: sourceOf(acct, i.connector), from_email: i.data?.from_email };
-  }).filter(Boolean).sort((a, b) => b.score - a.score || ms(b.occurred_at) - ms(a.occurred_at)).slice(0, lim(limit, 15));
+    return i && { flag_id: f.id, summary: f.summary, reason: f.reason, draft_reply: f.draft_reply, score: f.score, id: i.id, title: i.title, author: i.author, occurred_at: i.occurred_at, scope: i.scope, source: sourceOf(acct, i.connector), from_email: i.data?.from_email, vip: isVip(acct, i) };
+  }).filter(Boolean).sort((a, b) => (b.vip - a.vip) || b.score - a.score || ms(b.occurred_at) - ms(a.occurred_at)).slice(0, lim(limit, 15));
   if (rows.length) return { triaged: true, items: rows };
   const recent = d.items.filter((x) => live(x) && x.kind === 'email' && inbound(x) && (x.data?.unread === undefined || truthy(x.data.unread)))
     .sort((a, b) => ms(b.occurred_at) - ms(a.occurred_at)).slice(0, lim(limit, 15))
@@ -282,7 +282,7 @@ export async function messages(acct, { kind, scope, unread, limit = 40 } = {}) {
     .map((x) => ({
       id: x.id, kind: x.kind, title: x.title, author: x.author, scope: x.scope, occurred_at: x.occurred_at, source: sourceOf(acct, x.connector), preview: clip(x.body, 240),
       direction: x.data?.direction || 'in', unread: truthy(x.data?.unread), channel: x.data?.channel || null, from_email: x.data?.from_email || null, to: x.data?.to || null,
-      flag_id: flagged.get(x.id)?.id || null, flag_summary: flagged.get(x.id)?.summary || null,
+      flag_id: flagged.get(x.id)?.id || null, flag_summary: flagged.get(x.id)?.summary || null, vip: isVip(acct, x),
     }));
 }
 
@@ -348,7 +348,7 @@ export function rollout() {
 }
 
 // ---------------------------------------------------------------- written back by Claude (MCP) or agents
-const BRIEF_KINDS = ['morning', 'weekly', 'sales_weekly'];
+const BRIEF_KINDS = ['morning', 'weekly', 'sales_weekly', 'pulse', 'meeting_prep'];
 export async function saveBrief(acct, { kind = 'morning', spoken = '', markdown, date, based_on_ids = [] }, actor = 'mcp') {
   if (!BRIEF_KINDS.includes(kind)) throw new HttpError(400, `kind must be one of ${BRIEF_KINDS.join(', ')}`);
   const content = String(markdown || '').trim();
@@ -416,7 +416,7 @@ export async function usage(acct) {
 
 // ---------------------------------------------------------------- approvals
 const IN_APP = new Set(['merge_contacts', 'archive_contacts', 'archive_items']);
-export const ACTION_TYPES = ['send_email', 'reply_email', 'accept_event', 'decline_event', 'create_event', 'merge_contacts', 'archive_contacts', 'archive_items', 'other'];
+export const ACTION_TYPES = ['send_email', 'reply_email', 'accept_event', 'decline_event', 'create_event', 'move_event', 'cancel_event', 'junk_email', 'unsubscribe', 'send_text', 'merge_contacts', 'archive_contacts', 'archive_items', 'other'];
 
 export async function listApprovals(acct, status = 'pending', limit = 50) {
   const d = await load(acct);
@@ -499,4 +499,116 @@ export async function decideApproval(acct, id, decision, actor = 'user') {
     }
   }
   return { id: result.id, status: result.status, result: result.result };
+}
+
+// ---------------------------------------------------------------- Claude syncing sources in (save_items)
+// Claude reads Outlook/Teams/Gmail/Mac/etc. with its own connectors and saves what it finds here.
+export async function saveItems(acct, { source, source_label, scope, items }, actor = 'mcp') {
+  const slug = String(source || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+  if (!slug) throw new HttpError(400, 'source is required, e.g. "outlook-work", "gmail", "mac-calendar", "imessage".');
+  const { normalizeItems } = await import('./ingest.js');
+  const { updateProfile } = await import('./accounts.js');
+  const conn = (acct.user.connectors || []).find((c) => c.slug === slug);
+  const defScope = conn ? conn.scope : scope === 'personal' ? 'personal' : 'work';
+  const rows = normalizeItems(items, defScope);
+  const { result } = await change(acct, (d) => {
+    const r = upsertItems(d, slug, rows);
+    meetingTodos(d, acct.user.name.split(' ')[0].toLowerCase());
+    logActivity(d, actor, 'items_saved', { source: slug, ...r });
+    return r;
+  });
+  const at = now();
+  await updateProfile(acct.user.username, (cur) => {
+    const exists = cur.connectors.some((c) => c.slug === slug);
+    const connectors = exists
+      ? cur.connectors.map((c) => (c.slug === slug ? { ...c, status: 'healthy', last_error: null, last_push_at: at, push_count: (c.push_count || 0) + rows.length } : c))
+      : [...cur.connectors, { slug, label: String(source_label || slug).slice(0, 100), scope: defScope, system: 'Claude', status: 'healthy', last_push_at: at, last_error: null, push_count: rows.length, created_at: at }];
+    return { ...cur, connectors };
+  });
+  return { source: slug, ...result };
+}
+
+// ---------------------------------------------------------------- VIPs, projects, news, Company Pulse
+const vipList = (acct) => (acct.user.settings?.vip || []).map((v) => String(v).toLowerCase());
+export function isVip(acct, x) {
+  const vips = vipList(acct);
+  if (!vips.length) return false;
+  const who = [x.author, x.data?.from_email, x.from_email].filter(Boolean).map((s) => String(s).toLowerCase());
+  return who.some((w) => vips.some((v) => w.includes(v)));
+}
+
+export async function setVip(acct, { add = [], remove = [] }) {
+  const { updateProfile } = await import('./accounts.js');
+  const next = await updateProfile(acct.user.username, (cur) => {
+    const set = new Set((cur.settings?.vip || []).map(String));
+    for (const a of add || []) if (String(a).trim()) set.add(String(a).trim().slice(0, 120));
+    for (const r of remove || []) set.delete(String(r).trim());
+    return { ...cur, settings: { ...cur.settings, vip: [...set].slice(0, 200) } };
+  });
+  return { vip: next.settings.vip };
+}
+
+export async function projects(acct) {
+  const d = await load(acct);
+  return d.items.filter((x) => live(x) && x.kind === 'project')
+    .sort((a, b) => ms(b.updated_at) - ms(a.updated_at)).slice(0, 40)
+    .map((x) => ({ id: x.id, title: x.title, status: x.status, note: clip(x.body, 300), owner: x.data?.owner || null, next_step: x.data?.next_step || null, due: x.data?.due || null, scope: x.scope, updated_at: x.updated_at, source: sourceOf(acct, x.connector) }));
+}
+
+export async function news(acct) {
+  const d = await load(acct);
+  return d.items.filter((x) => live(x) && x.kind === 'news')
+    .sort((a, b) => ms(b.occurred_at || b.created_at) - ms(a.occurred_at || a.created_at)).slice(0, 25)
+    .map((x) => ({ id: x.id, title: x.title, summary: clip(x.body, 280), topic: x.data?.topic || null, url: x.data?.url || null, occurred_at: x.occurred_at, source: sourceOf(acct, x.connector) }));
+}
+
+export async function pulse(acct) {
+  const d = await load(acct);
+  const cutoff = Date.now() - 14 * 86400e3;
+  const decisions = d.items.filter((x) => live(x) && x.kind === 'decision' && ms(x.occurred_at || x.created_at) > cutoff)
+    .sort((a, b) => ms(b.occurred_at || b.created_at) - ms(a.occurred_at || a.created_at)).slice(0, 20)
+    .map((x) => ({ id: x.id, title: x.title, who: x.author, occurred_at: x.occurred_at, note: clip(x.body, 240), source: sourceOf(acct, x.connector) }));
+  const brief = d.briefs.filter((b) => b.kind === 'pulse').sort((a, b) => (a.for_date < b.for_date ? 1 : -1))[0] || null;
+  return { brief, decisions };
+}
+
+export async function setLayout(acct, windows) {
+  const { WINDOWS } = await import('./template.js');
+  const { updateProfile } = await import('./accounts.js');
+  const valid = new Set(WINDOWS.map((w) => w.id));
+  const layout = [...new Set((Array.isArray(windows) ? windows : []).filter((id) => valid.has(id)))].slice(0, 8);
+  if (!layout.length) throw new HttpError(400, `Pick from: ${WINDOWS.map((w) => `${w.id} (${w.title})`).join(', ')}`);
+  await updateProfile(acct.user.username, (cur) => ({ ...cur, layout }));
+  return { layout };
+}
+
+// ---------------------------------------------------------------- approved actions Claude can carry out itself
+export async function claimApprovedActions(acct) {
+  const { removeFromOutbox } = await import('./store.js');
+  const { result } = await change(acct, (d) => {
+    const list = d.approvals.filter((a) => a.status === 'approved');
+    for (const a of list) Object.assign(a, { status: 'in_progress', result: `${acct.user.agent_name} is carrying this out.` });
+    return { actions: list.map((a) => ({ ...a, item: a.item_id ? d.items.find((x) => x.id === a.item_id) || null : null })), secrets: { ...d.agent_secrets } };
+  });
+  // Take them out of agents' queues so nothing is done twice.
+  for (const a of result.actions) {
+    for (const k of acct.user.agent_keys || []) {
+      if (result.secrets[k.hash]) await removeFromOutbox(acct.user.username, k.hash, result.secrets[k.hash], a.id).catch(() => {});
+    }
+  }
+  return result.actions.map((a) => ({
+    id: a.id, action_type: a.action_type, title: a.title, detail: a.detail, payload: a.payload, connector: a.connector,
+    item: a.item ? { id: a.item.id, kind: a.item.kind, title: a.item.title, author: a.item.author, external_id: a.item.external_id, from_email: a.item.data?.from_email || null, thread_id: a.item.data?.thread_id || null } : null,
+  }));
+}
+
+export async function reportActionResult(acct, id, ok, detail) {
+  const { result } = await change(acct, (d) => {
+    const a = d.approvals.find((x) => x.id === Number(id) && ['in_progress', 'approved'].includes(x.status));
+    if (!a) throw new HttpError(404, 'No approved action with that id.');
+    Object.assign(a, { status: ok === false ? 'failed' : 'done', executed_at: now(), result: String(detail || (ok === false ? 'Failed' : 'Done')).slice(0, 2000) });
+    logActivity(d, 'mcp', 'action_executed', { approval_id: a.id, ok: ok !== false });
+    return { id: a.id, status: a.status };
+  });
+  return result;
 }

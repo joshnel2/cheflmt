@@ -39,7 +39,7 @@ export const TOOLS = [
     name: 'get_brief',
     description: "Read the person's morning brief (default: latest). Has a short spoken version and a detailed version. Also works for the Friday weekly review (kind=weekly) and the retail sales summary (kind=sales_weekly).",
     input_schema: obj({
-      kind: { type: 'string', enum: ['morning', 'weekly', 'sales_weekly'] },
+      kind: { type: 'string', enum: ['morning', 'weekly', 'sales_weekly', 'pulse', 'meeting_prep'] },
       date: str('Optional YYYY-MM-DD'),
     }),
     readOnly: true,
@@ -151,7 +151,7 @@ export const TOOLS = [
     name: 'save_brief',
     description: 'Save the morning brief (or Friday weekly review, or Monday retail sales summary) to the person\'s dashboard. Include a 2-3 sentence spoken version and the full markdown. Reference item ids as #123 in the markdown so they become links. Saving again the same day replaces it.',
     input_schema: obj({
-      kind: { type: 'string', enum: ['morning', 'weekly', 'sales_weekly'] },
+      kind: { type: 'string', enum: ['morning', 'weekly', 'sales_weekly', 'pulse', 'meeting_prep'] },
       spoken: str('Two or three sentences to say out loud'),
       markdown: str('The full brief in Markdown'),
       date: str('Optional YYYY-MM-DD (default: today in their timezone)'),
@@ -220,32 +220,124 @@ export const TOOLS = [
   },
   {
     name: 'propose_calendar_action',
-    description: 'Propose accepting, declining or creating a calendar event. Goes to the approvals queue; nothing happens until the person approves.',
+    description: 'Propose booking, moving, cancelling, accepting or declining a meeting (e.g. "Book 30 minutes with Grant Thursday", "Move my 2:00 to tomorrow"). Check list_calendar for free time first. Goes to the approvals queue; nothing happens until the person approves.',
     input_schema: obj({
-      action: { type: 'string', enum: ['accept_event', 'decline_event', 'create_event'] },
-      item_id: int('Event id for accept/decline'),
+      action: { type: 'string', enum: ['create_event', 'move_event', 'cancel_event', 'accept_event', 'decline_event'] },
+      item_id: int('The existing event id (for move, cancel, accept, decline)'),
       title: str('Event title (for create)'),
-      starts_at: str('ISO start (for create)'),
-      ends_at: str('ISO end (for create)'),
-      message: str('Optional note to include'),
-      connector: str('Which calendar (connector slug) for create'),
+      starts_at: str('ISO start (new time for create or move)'),
+      ends_at: str('ISO end (new time for create or move)'),
+      attendees: { type: 'array', items: { type: 'string' }, description: 'Emails to invite (for create)' },
+      message: str('Optional note to attendees'),
+      connector: str('Which calendar (source id) for create, e.g. outlook-work'),
     }, ['action']),
     run: async (u, a, ctx) => {
       let title = a.title;
       if (a.action !== 'create_event') {
-        if (!a.item_id) throw new HttpError(400, 'item_id is required to accept or decline.');
+        if (!a.item_id) throw new HttpError(400, 'item_id is required for that action.');
         const ev = await data.getItem(u, a.item_id);
         title = ev.title;
-      }
-      const verb = { accept_event: 'Accept', decline_event: 'Decline', create_event: 'Create' }[a.action];
+      } else if (!a.starts_at) throw new HttpError(400, 'starts_at is required to book a meeting.');
+      if (a.action === 'move_event' && !a.starts_at) throw new HttpError(400, 'starts_at (the new time) is required to move a meeting.');
+      const verb = { accept_event: 'Accept', decline_event: 'Decline', create_event: 'Book', move_event: 'Move', cancel_event: 'Cancel' }[a.action];
+      const when = a.starts_at ? ` → ${a.starts_at}` : '';
       return data.createApproval(u, {
         action_type: a.action,
-        title: `${verb}: ${title || 'event'}`,
+        title: `${verb}: ${title || 'meeting'}${a.action === 'move_event' || a.action === 'create_event' ? when : ''}`,
         detail: a.message || null,
-        payload: { title, starts_at: a.starts_at || null, ends_at: a.ends_at || null, message: a.message || null, connector: a.connector || null },
+        payload: { title, starts_at: a.starts_at || null, ends_at: a.ends_at || null, attendees: a.attendees || [], message: a.message || null, connector: a.connector || null },
         item_id: a.item_id || null,
       }, ctx.via);
     },
+  },
+  {
+    name: 'propose_inbox_action',
+    description: 'Inbox cleanup: propose junking an email (and blocking the sender) or unsubscribing from a mailing list. Goes to the approvals queue. To mark someone important, use set_vip instead (no approval needed).',
+    input_schema: obj({
+      action: { type: 'string', enum: ['junk_email', 'unsubscribe'] },
+      item_id: int('The email id'),
+      block_sender: { type: 'boolean', description: 'For junk: also block future mail from this sender (default true)' },
+      reason: str('Optional short reason'),
+    }, ['action', 'item_id']),
+    run: async (u, a, ctx) => {
+      const it = await data.getItem(u, a.item_id);
+      const who = it.data?.from_email || it.author || 'sender';
+      return data.createApproval(u, {
+        action_type: a.action,
+        title: a.action === 'junk_email' ? `Junk${a.block_sender === false ? '' : ' and block'}: ${who}` : `Unsubscribe: ${who}`,
+        detail: a.reason || it.title,
+        payload: { from: who, block_sender: a.block_sender !== false, subject: it.title },
+        item_id: it.id,
+      }, ctx.via);
+    },
+  },
+  {
+    name: 'draft_text',
+    description: 'Draft a text message (iMessage/SMS). It is NOT sent: it goes to the approvals queue.',
+    input_schema: obj({ to: str('Name or phone number'), body: str('The text'), item_id: int('Optional: the text being replied to') }, ['to', 'body']),
+    run: (u, a, ctx) => data.createApproval(u, {
+      action_type: 'send_text', title: `Text to ${a.to}`, detail: a.body, payload: { to: a.to, body: a.body, connector: 'imessage' }, item_id: a.item_id || null,
+    }, ctx.via),
+  },
+  {
+    name: 'save_items',
+    description: 'Save items you read from the person\'s other accounts into their dashboard, so they show up in Messages, Calendar, Contacts, Projects, News and so on. Use the source\'s own id as external_id: saving the same external_id again updates it instead of duplicating, so it is safe to re-save. Kinds: email (data.direction in/out, unread, thread_id, from_email, to), message (texts, Teams chats: data.channel), voicemail, event (starts_at, ends_at; data.location, all_day, family_member), meeting (data.action_items [{title, owner, due}]), contact (data.email, phone, company, tags, last_interaction_at), project (status; data.owner, next_step, due), news (data.topic, url), decision (author = who decided), account (status; data.account), metric (data.name, value, unit), inventory, deduction, doc (text of a file on the Mac), linkedin, travel, reminder, home, note. Up to 500 per call.',
+    input_schema: obj({
+      source: str('Short id for where these came from, e.g. outlook-work, teams, gmail, yahoo, mac-calendar, icloud-calendar, apple-contacts, imessage, voicemail, linkedin, claude-meetings, fulfil, mac-files, news'),
+      source_label: str('Friendly name for a new source, e.g. "Outlook (work)"'),
+      scope: { type: 'string', enum: ['work', 'personal'], description: 'Default for items without their own scope' },
+      items: {
+        type: 'array',
+        description: 'Items: { kind, external_id, title, body, author, occurred_at, starts_at, ends_at, status, scope, data, archived }',
+        items: { type: 'object' },
+      },
+    }, ['source', 'items']),
+    run: (u, a, ctx) => data.saveItems(u, a, ctx.via),
+  },
+  {
+    name: 'set_vip',
+    description: 'Add or remove VIPs (people whose messages always go to the top). Match by email address or name.',
+    input_schema: obj({ add: { type: 'array', items: { type: 'string' } }, remove: { type: 'array', items: { type: 'string' } } }),
+    run: (u, a) => data.setVip(u, a),
+  },
+  {
+    name: 'set_windows',
+    description: 'Change which windows show on the dashboard and their order (4-6 is best). Ids: brief, messages, priority, calendar, contacts, todos, meetings, approvals, waiting, accounts, metrics, family, files, projects, news, pulse, inventory, deductions, sales, rollout. Example: "replace Valley with Key accounts" = swap metrics for accounts.',
+    input_schema: obj({ windows: { type: 'array', items: { type: 'string' } } }, ['windows']),
+    run: (u, a) => data.setLayout(u, a.windows),
+  },
+  {
+    name: 'list_projects',
+    description: 'Open projects and initiatives (e.g. Le Caramel, jerky box) with status and next step.',
+    input_schema: obj({}),
+    readOnly: true,
+    run: (u) => data.projects(u),
+  },
+  {
+    name: 'industry_news',
+    description: 'Saved industry and commodity news items.',
+    input_schema: obj({}),
+    readOnly: true,
+    run: (u) => data.news(u),
+  },
+  {
+    name: 'company_pulse',
+    description: 'The latest Company Pulse digest and the decision log.',
+    input_schema: obj({}),
+    readOnly: true,
+    run: (u) => data.pulse(u),
+  },
+  {
+    name: 'take_approved_actions',
+    description: 'Get the actions the person has APPROVED (send this reply, book this meeting, junk this, unsubscribe…) so you can carry them out with your own connectors. Each one returned is marked as in progress. After doing each, call report_action_result. Only ever act on what this returns.',
+    input_schema: obj({}),
+    run: (u) => data.claimApprovedActions(u),
+  },
+  {
+    name: 'report_action_result',
+    description: 'Report whether you carried out an approved action.',
+    input_schema: obj({ id: int('Approval id'), ok: { type: 'boolean' }, detail: str('What happened, e.g. "Sent from Outlook"') }, ['id', 'ok']),
+    run: (u, a) => data.reportActionResult(u, a.id, a.ok, a.detail),
   },
   {
     name: 'propose_contact_cleanup',

@@ -8,7 +8,7 @@ import { change, logActivity, nextId, dropNote, putFileBytes, readOutbox, remove
 import { sealData, sealForOwner } from './crypto.js';
 import { checkApproval } from './data.js';
 
-export const KINDS = ['email', 'event', 'meeting', 'contact', 'message', 'metric', 'account', 'inventory', 'deduction', 'sales', 'note', 'doc', 'travel', 'reminder', 'home', 'voicemail', 'news'];
+export const KINDS = ['email', 'event', 'meeting', 'contact', 'message', 'metric', 'account', 'inventory', 'deduction', 'sales', 'note', 'doc', 'travel', 'reminder', 'home', 'voicemail', 'news', 'project', 'decision', 'linkedin'];
 const MAX_ITEMS = 500;
 
 const clean = (s, n) => (s == null ? null : String(s).replace(/\u0000/g, '').slice(0, n));
@@ -34,10 +34,10 @@ async function touchConnector(agent, slug, patch) {
   }));
 }
 
-export async function pushItems(agent, body) {
-  const connector = connectorFor(agent, body.connector);
-  const items = Array.isArray(body.items) ? body.items : [];
-  if (!items.length) throw new HttpError(400, 'Send { connector, items: [...] } with at least one item.');
+// Checks and cleans a batch of items (shared by the agent push API and Claude's save_items tool).
+export function normalizeItems(items, defaultScope) {
+  items = Array.isArray(items) ? items : [];
+  if (!items.length) throw new HttpError(400, 'Send at least one item.');
   if (items.length > MAX_ITEMS) throw new HttpError(413, `At most ${MAX_ITEMS} items per request.`);
   const rows = items.map((it, n) => {
     if (!it || typeof it !== 'object') throw new HttpError(400, `Item ${n} is not an object.`);
@@ -51,7 +51,7 @@ export async function pushItems(agent, body) {
     if (JSON.stringify(data).length > 400000) throw new HttpError(413, `Item ${n}: data payload too large.`);
     return {
       kind, external_id,
-      scope: it.scope === 'personal' || it.scope === 'work' ? it.scope : connector.scope,
+      scope: it.scope === 'personal' || it.scope === 'work' ? it.scope : defaultScope,
       title: clean(it.title, 1000) || '',
       body: clean(it.body, 200000) || '',
       author: clean(it.author, 500),
@@ -64,6 +64,12 @@ export async function pushItems(agent, body) {
     };
   });
   if (JSON.stringify(rows).length > 3_000_000) throw new HttpError(413, 'Batch too large; send fewer items per request.');
+  return rows;
+}
+
+export async function pushItems(agent, body) {
+  const connector = connectorFor(agent, body.connector);
+  const rows = normalizeItems(body.items, connector.scope);
   await dropNote(agent.user, { type: 'items', connector: connector.slug, items: rows });
   await touchConnector(agent, connector.slug, (c) => ({ status: 'healthy', last_error: null, last_push_at: new Date().toISOString(), push_count: (c.push_count || 0) + rows.length }));
   return { connector: connector.slug, received: rows.length, queued: true };

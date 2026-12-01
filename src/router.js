@@ -120,6 +120,9 @@ const WINDOW_DATA = {
   deductions: async (a) => ({ rows: await data.deductions(a) }),
   sales: async (a) => ({ brief: await data.latestBrief(a, 'sales_weekly'), series: (await data.metrics(a)).filter((s) => /sales|pos|units|\$/i.test(s.name)) }),
   rollout: async () => data.rollout(),
+  projects: async (a) => ({ projects: await data.projects(a) }),
+  news: async (a) => ({ news: await data.news(a) }),
+  pulse: (a) => data.pulse(a),
 };
 
 on('GET', '/api/windows/([a-z]+)', async (req, res, m) => {

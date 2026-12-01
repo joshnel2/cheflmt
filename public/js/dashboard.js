@@ -113,7 +113,7 @@ W.messages = ({ messages }, card) => {
     <div class="kind-icon" title="${esc(m.kind)}">${KIND_ICON[m.kind] || '•'}</div>
     <div class="main"><a href="#" class="title" data-item="${m.id}">${m.direction === 'out' ? '<span class="muted">You → </span>' : ''}${esc(m.author || (Array.isArray(m.to) ? m.to.join(', ') : m.to || ''))}${m.author || m.direction === 'out' ? ' · ' : ''}${esc(m.title || '')}</a>
       <div class="line">${esc(m.flag_summary || m.preview || '')}</div>
-      <div class="meta">${scopeChip(m.scope)} ${sourceChip(m.channel || m.source)} ${m.flag_id ? '<span class="chip accent">needs you</span>' : ''}</div></div>
+      <div class="meta">${m.vip ? `<span class="chip accent">★ VIP</span> ` : ""}${scopeChip(m.scope)} ${sourceChip(m.channel || m.source)} ${m.flag_id ? '<span class="chip accent">needs you</span>' : ''}</div></div>
     <div class="side">${esc(fmtDay(m.occurred_at))}<br>${esc(fmtTime(m.occurred_at))}</div></li>`).join('')}</ul>`;
 };
 W.messages.after = (card) => card.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { card.dataset.query = b.dataset.q; loadWindow(card); }));
@@ -147,7 +147,7 @@ W.priority =({ triaged, items }, card) => {
       <div class="main">
         <a href="#" class="title" data-item="${i.id}">${esc(i.title)}</a>
         <div class="line">${esc(i.summary || '')}</div>
-        <div class="meta">${scopeChip(i.scope)} ${sourceChip(i.source)} <span>${esc(i.author || '')}</span> · <span>${esc(ago(i.occurred_at))}</span></div>
+        <div class="meta">${i.vip ? `<span class="chip accent">★ VIP</span> ` : ""}${scopeChip(i.scope)} ${sourceChip(i.source)} <span>${esc(i.author || '')}</span> · <span>${esc(ago(i.occurred_at))}</span></div>
         ${i.draft_reply ? `<details><summary class="muted small">Suggested reply</summary>
           <textarea class="draft" rows="4">${esc(i.draft_reply)}</textarea>
           <div class="draft-actions"><button class="btn small primary" data-use>Send for approval</button><button class="btn small ghost" data-done>Mark handled</button></div></details>`
@@ -242,7 +242,7 @@ W.meetings.after = (card) => card.querySelectorAll('.todo input').forEach((cb) =
 }));
 
 // Approvals queue
-const ACTION_LABEL = { send_email: 'Send email', reply_email: 'Send reply', accept_event: 'Accept invite', decline_event: 'Decline invite', create_event: 'Create event', merge_contacts: 'Merge contacts', archive_contacts: 'Archive contacts', archive_items: 'Archive', other: 'Action' };
+const ACTION_LABEL = { send_email: 'Send email', reply_email: 'Send reply', accept_event: 'Accept invite', decline_event: 'Decline invite', create_event: 'Book meeting', move_event: 'Move meeting', cancel_event: 'Cancel meeting', junk_email: 'Junk', unsubscribe: 'Unsubscribe', send_text: 'Send text', merge_contacts: 'Merge contacts', archive_contacts: 'Archive contacts', archive_items: 'Archive', other: 'Action' };
 W.approvals = ({ approvals, recent }, card) => {
   setCount(card, approvals.length);
   const pending = approvals.length ? approvals.map((a) => `<div class="approval" data-id="${a.id}">
@@ -359,6 +359,35 @@ W.deductions = ({ rows }, card) => {
 W.sales = ({ brief, series }) => {
   if (!brief && !series.length) return empty('No sales summary yet', 'Retail Link, Circana and Nielsen exports become a one-page weekly summary every Monday (Pilot 3).');
   return `${brief ? `<div class="prose">${md(brief.content)}</div>` : ''}${series.length ? W.metrics({ series }) : ''}`;
+};
+
+
+// Projects
+W.projects = ({ projects }, card) => {
+  setCount(card, projects.length);
+  if (!projects.length) return empty('No projects yet', `Tell ${me.user.agent_name} "add Le Caramel to my projects" and it shows up here.`);
+  const tone = (s) => (/stuck|blocked|late|risk/i.test(s || '') ? 'bad' : /done|live|launched/i.test(s || '') ? 'good' : s ? 'warn' : '');
+  return `<ul class="list">${projects.map((p) => `<li><div class="main"><a href="#" class="title" data-item="${p.id}">${esc(p.title)}</a>
+    <div class="line">${esc(p.next_step ? `Next: ${p.next_step}` : p.note || '')}</div>
+    <div class="meta">${p.owner ? `<span>${esc(p.owner)}</span>` : ''}${p.due ? ` <span>due ${esc(fmtDay(p.due))}</span>` : ''} <span>updated ${esc(ago(p.updated_at))}</span></div></div>
+    <div class="side">${p.status ? `<span class="chip ${tone(p.status)}">${esc(p.status)}</span>` : ''}</div></li>`).join('')}</ul>`;
+};
+
+// Company Pulse
+W.pulse = ({ brief, decisions }, card) => {
+  setCount(card, decisions.length ? `${decisions.length} decisions` : 0);
+  if (!brief && !decisions.length) return empty('No pulse yet', `${me.user.agent_name} writes this from company email, Teams and meetings once the Company Pulse routine is scheduled.`);
+  return `${brief ? `<div class="muted small">${esc(fmtDay(brief.for_date + 'T12:00:00'))}</div>${brief.spoken ? `<div class="spoken">${esc(brief.spoken)}</div>` : ''}<div class="prose">${md(brief.content)}</div>` : ''}
+    ${decisions.length ? `<div class="day-label">Decision log</div><ul class="list">${decisions.map((x) => `<li><div class="main"><a href="#" class="title" data-item="${x.id}">${esc(x.title)}</a>
+      <div class="meta">${x.who ? `<span>${esc(x.who)}</span>` : ''} <span>${esc(fmtDay(x.occurred_at))}</span> ${sourceChip(x.source)}</div></div></li>`).join('')}</ul>` : ''}`;
+};
+
+// Industry news
+W.news = ({ news }) => {
+  if (!news.length) return empty('No news yet', `${me.user.agent_name} fills this each morning: pork and beef prices, competitors, customers, food-industry headlines.`);
+  return `<ul class="list">${news.map((n) => `<li><div class="main"><a href="#" class="title" data-item="${n.id}">${esc(n.title)}</a>
+    <div class="line">${esc(n.summary || '')}</div>
+    <div class="meta">${n.topic ? `<span class="chip">${esc(n.topic)}</span>` : ''} <span>${esc(fmtDay(n.occurred_at))}</span>${n.url && /^https?:\/\//.test(n.url) ? ` <a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">source ↗</a>` : ''}</div></div></li>`).join('')}</ul>`;
 };
 
 // Rollout plan

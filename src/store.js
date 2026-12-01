@@ -24,7 +24,7 @@ export function logActivity(d, actor, action, detail = {}) {
 }
 
 // ---------------------------------------------------------------- applying agent notes
-function upsertItems(d, connector, items) {
+export function upsertItems(d, connector, items) {
   let inserted = 0;
   let updated = 0;
   for (const it of items) {
@@ -44,7 +44,7 @@ function upsertItems(d, connector, items) {
 }
 
 // Meeting sources that already list action items: turn the person's own items into to-dos.
-function meetingTodos(d, firstName) {
+export function meetingTodos(d, firstName) {
   for (const m of d.items) {
     if (m.kind !== 'meeting' || m.actions_done || !Array.isArray(m.data && m.data.action_items)) continue;
     for (const a of m.data.action_items) {

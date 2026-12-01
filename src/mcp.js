@@ -14,7 +14,9 @@ function instructions(acct) {
     'House rules:',
     ...HOUSE_RULES.map((r) => `- ${r}`),
     'Use draft_reply, propose_calendar_action and propose_contact_cleanup for anything outbound or destructive: they only queue an approval.',
-    'Write your work back to the dashboard: save_brief for the morning brief (before 7am in their timezone), weekly review (Fridays) and retail sales summary (Mondays); list_untriaged_email + flag_email + mark_triaged for the priority inbox; add_todo (with item_id) for to-dos you find in email or meetings.',
+    'Keep the dashboard up to date: when you read their email, calendars, texts, contacts, meetings, Fulfil or Mac files with your other connectors, save what you find with save_items (source = where it came from, external_id = that source\'s own id, so re-saving never duplicates).',
+    'Write your work back to the dashboard: save_brief for the morning brief (before 7am in their timezone), meeting prep, Company Pulse, weekly review (Fridays); list_untriaged_email + flag_email + mark_triaged for the priority inbox; add_todo (with item_id) for to-dos; set_vip for important people; set_windows to change their layout.',
+    'After the person approves something, take_approved_actions gives it to you: carry it out with your connectors, then report_action_result.',
     `Their timezone is ${user.timezone}.`,
     'Label work vs personal when you mention items. When the person is speaking (voice), answer in one or two sentences.',
   ].join('\n');

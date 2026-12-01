@@ -95,11 +95,20 @@ The endpoint is `https://<your-site>/mcp`.
 - **Claude Code:** in the dashboard, **Settings → Connect Claude → Create token**, then run the `claude mcp add …` command shown there.
 
 **What Claude can do:**
-- **Read:** search, messages, calendar, contacts, personal & family, priority inbox, to-dos, meetings, waiting-on, key accounts, business metrics, files, brief, approvals.
-- **Write back to the dashboard:** `save_brief`, `flag_email`, `mark_triaged`, `add_todo`, `complete_todo`.
-- **Ask for approval** (nothing happens until the person says yes): `draft_reply`, `propose_calendar_action`, `propose_contact_cleanup`.
+- **Fill the dashboard from his other accounts:** `save_items`. Claude reads Outlook, Teams, Gmail (plus Yahoo forwarded into it), Google Calendar, Claude Meetings, Fulfil and, on the Mac, Calendar/iCloud, Messages, Contacts and files, then saves what it finds. Saving the same item again updates it, so nothing is duplicated.
+- **Read:** search, messages, calendar, contacts, personal & family, priority inbox, to-dos, meetings, waiting-on, key accounts, projects, news, Company Pulse, business metrics, files, brief, approvals.
+- **Write back:** `save_brief` (morning brief, meeting prep, Company Pulse, weekly review), `flag_email`, `mark_triaged`, `add_todo`, `complete_todo`, `set_vip`, `set_windows` ("replace Valley with Key accounts").
+- **Ask for approval** (nothing happens until the person says yes): `draft_reply`, `draft_text`, `propose_calendar_action` (book, move, cancel, accept, decline), `propose_inbox_action` (junk, unsubscribe), `propose_contact_cleanup`.
+- **Carry out what was approved:** `take_approved_actions`, then `report_action_result`, using Claude's own connectors. Agents can pick up the same approved actions instead.
 
-**Routines.** The morning brief, inbox triage, Friday review and contact cleanup are prompts each person schedules in Claude. Copy them from **Settings → Routines**.
+**Routines.** Each person schedules these in Claude; copy them from **Settings → Routines**:
+- Sync my accounts (hourly)
+- Morning brief (6am)
+- Meeting prep (7am)
+- Industry news
+- Company Pulse (4:30pm)
+- Friday weekly review
+- Monthly contact cleanup
 
 ## Running locally
 
