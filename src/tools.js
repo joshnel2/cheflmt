@@ -3,6 +3,8 @@
 // Outbound actions (send, accept, decline, archive) only ever create approvals.
 import * as data from './data.js';
 import { HttpError } from './http.js';
+import { FINANCE_TOOLS } from './finance/tools.js';
+import { hasFinance, isAgentAccount } from './finance/access.js';
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const str = (description) => ({ type: 'string', description });
@@ -371,7 +373,22 @@ export const TOOLS = [
   },
 ];
 
+TOOLS.push(...FINANCE_TOOLS);
+
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
+
+// Which tools an account may see and call:
+//   agent accounts (Fred, Valley Agent): only the read-only Valley tools;
+//   people: their personal tools, plus the Valley tools if they have finance access.
+export function toolsFor(user) {
+  if (isAgentAccount(user)) return hasFinance(user) ? TOOLS.filter((t) => t.finance) : [];
+  return TOOLS.filter((t) => !t.finance || hasFinance(user));
+}
+
+function allowed(user, tool) {
+  if (isAgentAccount(user)) return !!tool.finance && hasFinance(user);
+  return !tool.finance || hasFinance(user);
+}
 
 // Light validation against the schema: required fields, types, and no unknown fields.
 function validate(tool, args) {
@@ -391,7 +408,7 @@ function validate(tool, args) {
 
 export async function runTool(user, name, args = {}, ctx = { via: 'mcp' }) {
   const tool = BY_NAME.get(name);
-  if (!tool) throw new HttpError(404, `Unknown tool ${name}.`);
+  if (!tool || !allowed(user.user, tool)) throw new HttpError(404, `Unknown tool ${name}.`);
   validate(tool, args);
   return tool.run(user, args, ctx);
 }

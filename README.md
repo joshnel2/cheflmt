@@ -2,7 +2,8 @@
 
 A personal and business dashboard for each person at Chef LMT Foods (with Bran-Zan and Valley Food Storage), and the data home for their AI agent. Steven's agent is **Fred**. Personal comes first; business windows are already in.
 
-**No database.** Everything lives in this GitHub repo, on a separate **`data`** branch, encrypted.
+**Personal data has no database.** It lives in this GitHub repo, on a separate **`data`** branch, encrypted.
+**Valley Food Storage's business data** (Fulfil is Valley's system of record) is synced into Postgres (Neon). See *Valley data* below. Chef LMT corporate finance stays in QuickBooks.
 
 ## How it works
 
@@ -23,7 +24,36 @@ A personal and business dashboard for each person at Chef LMT Foods (with Bran-Z
 
 ## The first two accounts
 
-On first start the site creates **`steven`** (with Fred and his sources: Outlook, Teams, SharePoint, Gmail, Yahoo, Google Calendar, iCloud Calendar, Apple Contacts, Claude Meetings, Fulfil) and **`josh`** (admin). Their passwords were handed over privately. The code holds only one-way hashes (`src/accounts.js`). Each person's encryption keys are made from their password the first time they sign in, so **agents can only send Steven data after he has signed in once.**
+On first start the site creates **`steven`** (with Fred and his sources: Outlook, Teams, SharePoint, Gmail, Yahoo, Google Calendar, iCloud Calendar, Apple Contacts, Claude Meetings, Fulfil; key accounts Nathan's, Smithfield, Monogram and Fillo Factory; access to Valley data) and **`josh`** (admin). Their passwords were handed over privately. The code holds only one-way hashes (`src/accounts.js`). Each person's encryption keys are made from their password the first time they sign in, so **agents can only send Steven data after he has signed in once.**
+
+## Valley data (Fulfil → Postgres)
+
+The server syncs Valley's Fulfil data into a Postgres schema called `valley` (`src/finance/`):
+- **What:** sales orders and lines, customer shipments and returns, receipts, stock moves, purchase orders and lines, customer and supplier invoices and lines, payments, bank statements, journal entries and items, accounts, periods, budgets, products, locations and parties (`src/finance/models.js`). Addresses, emails and phone numbers are **not** fetched.
+- **History:** from `FULFIL_BACKFILL_FROM` (default 2026-07-01), plus every still-open order, invoice, PO and shipment regardless of date, plus opening account balances the day before.
+- **Schedule (Vercel Cron, `vercel.json`):** `fulfil-sync` every 10 minutes (changes since the last run; the first runs are the backfill, checkpointed page by page), `fulfil-nightly` at 07:00 UTC (account balances, inventory on hand and value, AR/AP aging), `fulfil-weekly` Sundays 08:30 UTC (removes records deleted in Fulfil in the last 45 days).
+- **Adapts to the instance:** fields the instance doesn't have are found on the first run and skipped; optional models it doesn't have are marked unavailable. **Admin → Valley sync** shows progress and problems, never figures.
+
+**Privacy**
+- Credentials live only in Vercel environment variables. The database connection always uses verified TLS (plaintext is allowed only to localhost).
+- Customer and supplier names, customer PO references, line descriptions, journal memos and budget payloads are encrypted (AES-256-GCM, `FINANCE_ENCRYPTION_KEY`) before they reach the database. Amounts, dates and ids are stored in the clear so they can be totalled.
+- Every Valley route and MCP tool requires a signed-in account with Valley access: admins, people granted it (**Admin → Valley data → Grant**; Steven has it), or a read-only agent account. Cron routes need `CRON_SECRET` and return no figures.
+- Nothing from Fulfil is written to the repo or printed in logs; stored and logged errors are stripped of quoted values.
+
+**MCP tools** (read-only): `valley_overview`, `valley_sales`, `valley_open_orders`, `valley_receivables`, `valley_payables`, `valley_purchasing`, `valley_inventory`, `valley_customers`, `valley_customer`, `valley_ledger`, `valley_data_status`.
+
+### Read-only agents (Fred, Valley Agent)
+
+An agent account is a login for an assistant. Over MCP it sees **only** the read-only Valley tools: no personal data, no write tools, no sources or agent keys. Create one in **Admin → Add a person** with **Account type: Read-only agent** (name `Fred`, username `fred`; name `Valley Agent`, username `valley-agent`) and a one-time password. Then connect it either way:
+- **Claude apps (web, desktop, phone):** Settings → Connectors → **Add custom connector** → URL `https://<your-site>/mcp` → **Connect**, sign in **as the agent account**, click **Allow**.
+- **Claude Code or an API agent:** sign in to the site as the agent account → **Settings → Connect Claude → Create token**, then
+  `claude mcp add --transport http valley https://<your-site>/mcp --header "Authorization: Bearer cc_pt_…"`
+
+Revoke a token in the agent's Settings, or cut the agent off entirely with **Admin → Disable**.
+
+### Operator commands
+
+With the same variables in a local `.env` (never committed): `npm run db:migrate`, `npm run fulfil:probe` (checks the token and which models/fields the instance has, with record counts), `npm run fulfil:backfill` (runs the sync until the backfill is done, then the nightly job), `npm run fulfil:status`.
 
 ## Deploy on Vercel
 
@@ -34,6 +64,7 @@ On first start the site creates **`steven`** (with Fred and his sources: Outlook
    - **Permissions:** Repository permissions → **Contents: Read and write**
 3. In Vercel: **Settings → Environment Variables →** add `GITHUB_TOKEN` with that token, then **Deployments → Redeploy**.
 4. Open `https://<your-site>/api/health`. It should say `"ok": true`. Then sign in.
+5. For Valley data: add the **Neon** integration (Vercel → Storage / Marketplace → Neon → connect it to this project; it sets `DATABASE_URL`), then add `FINANCE_ENCRYPTION_KEY`, `FULFIL_SUBDOMAIN`, `FULFIL_API_KEY` and `CRON_SECRET` (see `.env.example`) and redeploy. The schema is created on the first run.
 
 Pushes to the `data` branch don't trigger deployments (`vercel.json`).
 
@@ -112,6 +143,6 @@ The endpoint is `https://<your-site>/mcp`.
 
 ## Running locally
 
-Requires Node 20+. Run `npm run dev` and open http://localhost:3000. Without `GITHUB_TOKEN`, data is kept in `./.data/repo`. `npm test` runs the end-to-end tests in memory.
+Requires Node 20+. Run `npm install`, then `npm run dev` and open http://localhost:3000. Without `GITHUB_TOKEN`, data is kept in `./.data/repo`. `npm test` runs the end-to-end tests in memory; the Valley tests also need a throwaway Postgres (`TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test`, which creates and drops its own database) and are skipped without one.
 
-**Status:** the storage rebuild has been reviewed by reading only. It hasn't been run, because this PC has no Node.js.
+**Status:** the end-to-end tests pass on Node 22 (personal dashboard in memory; Valley sync against a local Postgres and a stand-in Fulfil). The Fulfil client has not yet been run against the real instance: run `npm run fulfil:probe` first.

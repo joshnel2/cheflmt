@@ -29,9 +29,19 @@
           <div class="field"><label for="u-tz">Timezone</label><input id="u-tz" type="text" value="America/New_York"></div>
           <div class="field"><label for="u-pass">One-time password (12+ characters)</label><input id="u-pass" type="text" minlength="12" required></div>
           <div class="field"><label for="u-role">Role</label><select id="u-role"><option value="user">User</option><option value="admin">Admin</option></select></div>
+          <div class="field"><label for="u-type">Account type</label><select id="u-type"><option value="person">Person</option><option value="agent">Read-only agent (Valley data only)</option></select></div>
+          <div class="field"><label for="u-finance"><input id="u-finance" type="checkbox"> Valley data access (finance, sales, inventory, purchasing, customers)</label></div>
         </div>
+        <p class="muted small">A read-only agent (e.g. Fred, Valley Agent) is a login for an assistant: over MCP it only sees the read-only Valley tools, never anyone's personal data, and can't add sources or agent keys. Its name doubles as its agent name.</p>
         <div class="row gap"><button class="btn primary">Create account</button><button type="button" class="btn ghost" id="gen">Generate password</button></div>
       </form>
+    </section>
+
+    <section class="panel">
+      <h2>Valley sync (Fulfil)</h2>
+      <p class="muted">Progress of the Fulfil → database sync for Valley Food Storage. Shows models, phases and errors only, never figures. Runs every 10 minutes; the first runs are the backfill.</p>
+      <div class="row gap"><button class="btn small" id="valley-run">Run a sync now</button><span class="muted small" id="valley-note"></span></div>
+      <table class="data" id="valley"></table>
     </section>
 
     <section class="panel">
