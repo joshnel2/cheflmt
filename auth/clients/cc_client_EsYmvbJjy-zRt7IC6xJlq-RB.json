@@ -1,0 +1,9 @@
+{
+ "client_id": "cc_client_EsYmvbJjy-zRt7IC6xJlq-RB",
+ "name": "Cursor",
+ "redirect_uris": [
+  "https://www.cursor.com/agents/mcp/oauth/callback",
+  "http://localhost:8787/callback"
+ ],
+ "created_at": "2026-12-03T20:48:16.574Z"
+}
