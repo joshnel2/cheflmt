@@ -283,6 +283,7 @@ W.accounts = ({ accounts }) => {
   const tone = (s) => (/risk|watch|late|issue/i.test(s || '') ? 'warn' : /track|good|green|won/i.test(s || '') ? 'good' : '');
   return `<ul class="list">${accounts.map((a) => `<li><div class="main"><span class="title">${esc(a.name)}</span>
     <div class="line">${a.note ? esc(a.note) : '<span class="muted">No notes yet.</span>'}</div>
+    ${a.valley ? `<div class="line small"><span class="chip">Valley</span> ${esc(money(a.valley.invoiced_revenue))} invoiced · ${esc(String(a.valley.orders_booked ?? 0))} orders${a.valley.open_receivable ? ` · ${esc(money(a.valley.open_receivable))} open` : ''}${a.valley.last_order_date ? ` · last order ${esc(fmtDay(a.valley.last_order_date + 'T12:00:00'))}` : ''}</div>` : ''}
     ${a.updated_at ? `<div class="meta">${sourceChip(a.source)} <span>updated ${esc(ago(a.updated_at))}</span></div>` : ''}</div>
     <div class="side">${a.status ? `<span class="chip ${tone(a.status)}">${esc(a.status)}</span>` : ''}</div></li>`).join('')}</ul>`;
 };
@@ -336,13 +337,13 @@ W.files.after = (card) => {
 
 // Pilot 1: inventory
 W.inventory = ({ rows }, card) => {
-  const low = rows.filter((r) => r.reorder_point != null && Number(r.on_hand) < Number(r.reorder_point));
+  const low = rows.filter((r) => r.low || (r.reorder_point != null && Number(r.on_hand) < Number(r.reorder_point)));
   setCount(card, low.length ? `${low.length} low` : 0);
   if (!rows.length) return empty('No inventory yet', 'Agents push on-hand reports from A&D, First Choice, i-3PL, RJW and Davy here (Pilot 1).');
-  return `<table class="data"><thead><tr><th>Item</th><th>SKU</th><th>Warehouse</th><th class="num">On hand</th><th class="num">Reorder at</th><th>Oldest lot</th><th>As of</th></tr></thead><tbody>
+  return `<table class="data"><thead><tr><th>Item</th><th>SKU</th><th>Warehouse</th><th class="num">On hand</th><th class="num">Reorder at</th><th>Oldest lot / supply</th><th>As of</th></tr></thead><tbody>
     ${rows.map((r) => `<tr class="${low.includes(r) ? 'low' : ''}"><td>${esc(r.item)}</td><td>${esc(r.sku)}</td><td>${esc(r.location)}</td>
       <td class="num">${Number(r.on_hand).toLocaleString()} ${esc(r.unit || '')}</td><td class="num">${r.reorder_point != null ? Number(r.reorder_point).toLocaleString() : '—'}</td>
-      <td>${esc(r.oldest_lot_date || '—')}</td><td>${esc(ago(r.as_of))}</td></tr>`).join('')}</tbody></table>`;
+      <td>${r.days_of_supply != null ? esc(`${r.days_of_supply} days of supply`) : esc(r.oldest_lot_date || '—')}</td><td>${esc(ago(r.as_of))}</td></tr>`).join('')}</tbody></table>`;
 };
 
 // Pilot 2: deductions

@@ -121,7 +121,7 @@ const WINDOW_DATA = {
   files: async (a) => ({ files: await data.listFiles(a, 12) }),
   inventory: async (a) => ({ rows: await data.inventory(a) }),
   deductions: async (a) => ({ rows: await data.deductions(a) }),
-  sales: async (a) => ({ brief: await data.latestBrief(a, 'sales_weekly'), series: (await data.metrics(a)).filter((s) => /sales|pos|units|\$/i.test(s.name)) }),
+  sales: async (a) => ({ brief: await data.latestBrief(a, 'sales_weekly'), series: (await data.metrics(a)).filter((s) => /sales|pos|units|revenue|orders|\$/i.test(s.name)) }),
   rollout: async () => data.rollout(),
   projects: async (a) => ({ projects: await data.projects(a) }),
   news: async (a) => ({ news: await data.news(a) }),

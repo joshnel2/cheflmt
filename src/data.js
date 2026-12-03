@@ -4,6 +4,10 @@ import { HttpError } from './http.js';
 import { load, change, logActivity, nextId, putBrief, addToOutbox, upsertItems, meetingTodos } from './store.js';
 import { CATALOG, PILOTS } from './catalog.js';
 
+// Valley (Fulfil) figures, loaded only when used so the personal dashboard works without the database.
+const NO_VALLEY = { valleySeries: async () => [], valleyInventoryRows: async () => [], valleyAccountNotes: async () => ({}), valleyForTools: async () => null };
+const bridge = () => import('./finance/bridge.js').catch(() => NO_VALLEY);
+
 const lim = (n, d = 20, max = 100) => Math.max(1, Math.min(max, parseInt(n, 10) || d));
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n) + '…' : s || '');
 const ms = (t) => (t ? new Date(t).getTime() : 0);
@@ -241,9 +245,10 @@ export async function keyAccounts(acct) {
     if (!byName.has(key)) byName.set(key, n);
   }
   const names = [...new Set([...(acct.user.settings?.key_accounts || []), ...byName.keys()])];
+  const valley = await (await bridge()).valleyAccountNotes(acct.user);
   return names.map((name) => {
     const n = byName.get(name);
-    return { name, status: n ? n.status : null, note: n ? clip(n.body, 400) : null, updated_at: n ? n.occurred_at : null, source: n ? sourceOf(acct, n.connector) : null };
+    return { name, status: n ? n.status : null, note: n ? clip(n.body, 400) : null, updated_at: n ? n.occurred_at : null, source: n ? sourceOf(acct, n.connector) : null, valley: valley[name] || null };
   });
 }
 
@@ -259,7 +264,8 @@ export async function metrics(acct) {
     series.get(x.data.name).points.push({ at: x.occurred_at || x.created_at, value: v });
   }
   for (const s of series.values()) s.points.sort((a, b) => ms(a.at) - ms(b.at));
-  return [...series.values()];
+  // Valley figures from Fulfil (people with Valley access only).
+  return [...series.values(), ...(await (await bridge()).valleySeries(acct.user))];
 }
 
 export async function family(acct) {
@@ -317,11 +323,12 @@ export async function inventory(acct) {
     const cur = latest.get(k);
     if (!cur || ms(x.occurred_at || x.updated_at) > ms(cur.occurred_at || cur.updated_at)) latest.set(k, x);
   }
-  return [...latest.values()].slice(0, 500).map((x) => ({
+  const own = [...latest.values()].slice(0, 500).map((x) => ({
     id: x.id, sku: x.data?.sku || null, item: x.title, location: x.data?.location || null, brand: x.data?.brand || null,
     on_hand: num(x.data?.on_hand), unit: x.data?.unit || null, reorder_point: num(x.data?.reorder_point), oldest_lot_date: x.data?.oldest_lot_date || null,
     as_of: x.occurred_at || x.updated_at, source: sourceOf(acct, x.connector),
   })).sort((a, b) => String(a.sku).localeCompare(String(b.sku)));
+  return [...own, ...(await (await bridge()).valleyInventoryRows(acct.user))];
 }
 
 export async function deductions(acct) {

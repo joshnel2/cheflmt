@@ -93,17 +93,20 @@ export const TOOLS = [
   },
   {
     name: 'key_accounts',
-    description: 'Status notes for the person\'s key accounts.',
+    description: 'Status notes for the person\'s key accounts, plus (for people with Valley access) what Valley Food Storage sold each one, from Fulfil.',
     input_schema: obj({}),
     readOnly: true,
     run: (u) => data.keyAccounts(u),
   },
   {
     name: 'business_metrics',
-    description: 'Business metrics series pushed by agents (e.g. Fulfil for Valley Food Storage), plus cold-storage inventory and open deductions.',
+    description: 'All business numbers on the dashboard: metric series (including Valley Food Storage revenue, orders, margin, cash, receivables, payables and inventory synced from Fulfil, for people with Valley access), cold-storage inventory, open deductions, and a Valley summary. For detail use the valley_* tools.',
     input_schema: obj({}),
     readOnly: true,
-    run: async (u) => ({ metrics: await data.metrics(u), inventory: await data.inventory(u), deductions: await data.deductions(u) }),
+    run: async (u) => {
+      const { valleyForTools } = await import('./finance/bridge.js').catch(() => ({ valleyForTools: async () => null }));
+      return { metrics: await data.metrics(u), inventory: await data.inventory(u), deductions: await data.deductions(u), valley: await valleyForTools(u.user) };
+    },
   },
   {
     name: 'list_todos',
