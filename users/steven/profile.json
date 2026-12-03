@@ -134,7 +134,15 @@
   }
  ],
  "agent_keys": [],
- "tokens": [],
+ "tokens": [
+  {
+   "id": "32524a0b5588",
+   "kind": "oauth",
+   "name": "Cursor",
+   "client_id": "cc_client_iFlDj-9yN93VFdgRKbh4-CF0",
+   "created_at": "2026-12-03T20:52:11.623Z"
+  }
+ ],
  "keyring": {
   "public_key": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAxRZcFkgd4l0dCwW6iUVj\n1hMCaFhdNJwLYffMVF4rxlTU81d1t4z1/YjpyTOtyYV2FaStqH81e15qmsgsSnl2\nsMlroFaJpIVpduZ20OZwcfnp49vhFBYvhzi8KYkhhzmsYrj7mv2QVo7z0XUhrGJY\n+03g04+g/OtPyX9D8eezMbFfYXAPRWWvHYBqCqFc2jOXwOd19SUdoAvJgVlMQjjR\nHYQTTPSmZow7E2/u3AWkUzUPS9C95EJqqLcvqmlzsfZ7tunV6zykKzivdDL6wOq3\nmnm/X1Wzm/c6l5ponSmPTbTJIbQ9SCRO4Pg7tyQFGi6mbRWkjretW5RCZoLgZ5mN\nQtIspdkvVqy+vBweVhjs91jdSheiRaTDWA4RtZDUJ24wI8Zi78LbgaDQOJCm4V+T\nZ8U+ihj0u8JHcXmI2RBHgj814KuCdnZv239TPDI1Y7X4MBvVuWN+/RFMuoFE2fw6\n1Y9IXJ5cvjqzKkOidXNE/VI1xGB8546TST1kkVotWYnZAgMBAAE=\n-----END PUBLIC KEY-----\n",
   "salt": "wBYsKEobbUMCzjar/nL4aQ==",
