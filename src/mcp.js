@@ -1,6 +1,8 @@
 // Remote MCP server (Streamable HTTP, stateless JSON responses). Each request is authenticated
 // with a per-user bearer token (OAuth access token or personal token) and only sees that user's data.
-import { TOOLS, runTool } from './tools.js';
+import { toolsFor, runTool } from './tools.js';
+import { isAgentAccount, hasFinance } from './finance/access.js';
+import { safeError } from './finance/secure.js';
 import { HOUSE_RULES } from './template.js';
 import { accountFromToken } from './accounts.js';
 import { json, send, readJson, bearer, baseUrl, HttpError } from './http.js';
@@ -9,6 +11,18 @@ const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
 function instructions(acct) {
   const user = acct.user;
+  if (isAgentAccount(user)) {
+    return [
+      `You are ${user.agent_name || user.name}, with read-only access to Valley Food Storage's business data (finance, sales, inventory, purchasing, customers), synced from Fulfil, Valley's system of record.`,
+      'Every tool here is read-only. Chef LMT corporate finance is in QuickBooks and is not part of this data.',
+      'Start with valley_overview for headline numbers; use valley_customers to find a customer_id before valley_customer or valley_sales with customer_id.',
+      'Each answer says when the data last synced (data_synced_at); mention it when freshness matters, and check valley_data_status if figures look incomplete.',
+      'This is private company data: share it only with the person who asked you, and never paste it into public places.',
+    ].join('\n');
+  }
+  const valley = hasFinance(user)
+    ? ['Valley Food Storage data (finance, sales, inventory, purchasing, customers from Fulfil) is available through the read-only valley_* tools; Chef LMT corporate finance is in QuickBooks, not here.']
+    : [];
   return [
     `You are ${user.agent_name}, ${user.name}'s personal agent at Chef LMT Foods, working from their personal and business dashboard.`,
     'House rules:',
@@ -19,6 +33,7 @@ function instructions(acct) {
     'After the person approves something, take_approved_actions gives it to you: carry it out with your connectors, then report_action_result.',
     `Their timezone is ${user.timezone}.`,
     'Label work vs personal when you mention items. When the person is speaking (voice), answer in one or two sentences.',
+    ...valley,
   ].join('\n');
 }
 
@@ -48,7 +63,7 @@ async function handleMessage(acct, msg) {
       return isNotification ? null : result(id, {});
     case 'tools/list':
       return result(id, {
-        tools: TOOLS.map((t) => ({
+        tools: toolsFor(user).map((t) => ({
           name: t.name,
           title: t.name.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()),
           description: t.description,
@@ -67,7 +82,7 @@ async function handleMessage(acct, msg) {
         });
       } catch (e) {
         const msgText = e instanceof HttpError ? e.message : 'Something went wrong running that tool.';
-        if (!(e instanceof HttpError)) console.error('MCP tool error', name, e);
+        if (!(e instanceof HttpError)) console.error('MCP tool error', name, safeError(e)); // never the error object: it can carry data
         return result(id, { content: [{ type: 'text', text: msgText }], isError: true });
       }
     }

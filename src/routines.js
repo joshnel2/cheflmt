@@ -1,11 +1,18 @@
 // Prompts each person schedules in Claude (scheduled tasks), with their dashboard connector turned on
-// alongside their other connectors (Microsoft 365, Gmail, Google Calendar, Claude Meetings, Fulfil) and,
+// alongside their other connectors (Microsoft 365, Gmail, Google Calendar, Claude Meetings) and,
+// (Fulfil is no longer read by Claude: the server syncs Valley's Fulfil data itself; see src/finance.)
 // on the Mac, the Claude desktop app (Calendar, Contacts, Messages, Mail, files).
 // Claude reads the sources, then writes everything back to the dashboard through the MCP tools.
+
+import { hasFinance } from './finance/access.js';
 
 export function routines(user) {
   const a = user.agent_name;
   const first = user.name.split(' ')[0];
+  const accounts = (user.settings?.key_accounts || []).join(', ') || 'their key accounts';
+  const valley = hasFinance(user)
+    ? ` Add a short "Valley Food Storage" section from valley_overview (and valley_receivables if anything is over 60 days): revenue and orders vs last month, cash-relevant AR/AP, inventory, and anything unusual; say when the data last synced.`
+    : '';
   const rules = `Never send, accept, decline, junk, unsubscribe or delete anything yourself unless take_approved_actions gave it to you.`;
   return [
     {
@@ -16,7 +23,7 @@ export function routines(user) {
         `You are ${a}. Using my ${a} connector together with my other connectors, bring my dashboard up to date. ` +
         `For each source below, read what is new or changed since the last sync (look back 2 hours; it is safe to re-save, external_id prevents duplicates) and save it with save_items, using the source id shown: ` +
         `Outlook email (outlook-work), Teams chats (teams), Outlook calendar (outlook-calendar), Gmail including forwarded Yahoo mail (gmail), Google Calendar (google-calendar), ` +
-        `Claude Meetings summaries with action items (claude-meetings), Fulfil orders/revenue/inventory as metrics (fulfil); ` +
+        `Claude Meetings summaries with action items (claude-meetings); ` +
         `and if this computer is my Mac with the Claude app: Mac Calendar including iCloud and the shared Marlowe Family calendar (mac-calendar), Messages texts (imessage), Contacts (apple-contacts), ` +
         `voicemail transcripts that arrive by email (voicemail), LinkedIn notification emails as kind linkedin (linkedin). ` +
         `Use kind email/message/event/meeting/contact/metric, the source's own message or event id as external_id, data.direction "out" for mail I sent, data.unread, data.thread_id and data.from_email. Label personal sources scope personal. ` +
@@ -32,7 +39,7 @@ export function routines(user) {
         `Using the ${a} connector: run the sync first if it hasn't run in the last hour. Then gather today: today_at_a_glance, list_calendar for today and tomorrow, priority_inbox, list_messages (unread), ` +
         `list_todos, waiting_on, meetings_follow_up, key_accounts, list_projects, business_metrics and list_approvals. ` +
         `Write ${first}'s morning brief and save it with save_brief (kind "morning"): a 2-3 sentence spoken version, then markdown with what matters most today, schedule (call out conflicts), ` +
-        `emails that need them (VIPs first), to-dos due, waiting-on, key accounts (Nathan's, Smithfield, Monogram, Fillo Factory, Valley), and anything waiting for approval. Label personal items. Reference items as #id.`,
+        `emails that need them (VIPs first), to-dos due, waiting-on, key accounts (${accounts}), and anything waiting for approval. Label personal items. Reference items as #id.${valley}`,
     },
     {
       id: 'meeting_prep',
@@ -49,7 +56,7 @@ export function routines(user) {
       prompt:
         `Using my ${a} and Microsoft 365 connectors: read today's company email, Teams and meeting summaries I have access to. ` +
         `Save decisions you find with save_items (kind decision, source "pulse", author = who decided, occurred_at = when). ` +
-        `Then save_brief (kind "pulse"): by team and by account (Nathan's, Smithfield, Monogram, Fillo Factory, Valley): what moved, what's stuck, what needs ${first}; ` +
+        `Then save_brief (kind "pulse"): by team and by account (${accounts}): what moved, what's stuck, what needs ${first}; ` +
         `early warnings on words like late shipment, recall, short, price increase, cancel, complaint. Also update key accounts with save_items (kind account, data.account, status, body = last contact and open issues).`,
     },
     {

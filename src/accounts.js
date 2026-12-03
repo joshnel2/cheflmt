@@ -12,6 +12,7 @@ import {
 } from './crypto.js';
 import { DEFAULT_LAYOUT, STEVEN_ACCOUNTS } from './template.js';
 import { PERSONAL_SOURCES } from './catalog.js';
+import { FINANCE, requirePerson } from './finance/access.js';
 
 const SESSION_COOKIE = 'cc_session';
 const SESSION_DAYS = 14;
@@ -31,26 +32,42 @@ const FIRST_ACCOUNTS = [
     key_accounts: STEVEN_ACCOUNTS,
     layout: ['brief', 'messages', 'calendar', 'priority', 'todos', 'approvals'],
     connectors: PERSONAL_SOURCES,
+    permissions: [FINANCE], // all of Valley's data
   },
 ];
+
+// Changes to the first accounts after they were created. Each runs once per profile (profile_version).
+const PROFILE_VERSION = 2;
+function upgradeProfile(cur, a) {
+  if ((cur.profile_version || 1) >= PROFILE_VERSION) return undefined;
+  const next = { ...cur, profile_version: PROFILE_VERSION };
+  if (next.permissions === undefined) next.permissions = a.permissions || [];
+  if (next.kind === undefined) next.kind = 'person';
+  // Valley is the sister company, not a customer: it isn't one of Steve's key accounts.
+  if (a.username === 'steven' && Array.isArray(next.settings?.key_accounts)) {
+    next.settings = { ...next.settings, key_accounts: next.settings.key_accounts.filter((x) => x !== 'Valley') };
+  }
+  return next;
+}
 
 let booted = null;
 export function bootstrap() {
   if (!booted) {
     booted = (async () => {
       for (const a of FIRST_ACCOUNTS) {
-        await repo.updateJson(profilePath(a.username), (cur) => (cur ? undefined : newProfile(a)));
+        await repo.updateJson(profilePath(a.username), (cur) => (cur ? upgradeProfile(cur, a) : newProfile(a)));
       }
     })().catch((e) => { booted = null; throw e; });
   }
   return booted;
 }
 
-function newProfile({ username, name, role = 'user', agent_name = 'Fred', timezone = 'America/New_York', layout, key_accounts = [], connectors = [], password_hash = null, keyring = null }) {
+function newProfile({ username, name, role = 'user', kind = 'person', permissions = [], agent_name = 'Fred', timezone = 'America/New_York', layout, key_accounts = [], connectors = [], password_hash = null, keyring = null }) {
   const now = new Date().toISOString();
   return {
-    username, name, role, agent_name, timezone,
-    layout: layout || DEFAULT_LAYOUT,
+    username, name, role, kind, permissions, agent_name, timezone,
+    profile_version: PROFILE_VERSION,
+    layout: kind === 'agent' ? [] : layout || DEFAULT_LAYOUT,
     settings: { key_accounts, auto_approve: [] },
     connectors: connectors.map((c) => ({ slug: c.slug, label: c.label, scope: c.scope || 'work', system: c.system || null, status: 'waiting', last_push_at: null, last_error: null, push_count: 0, created_at: now })),
     agent_keys: [],
@@ -79,7 +96,10 @@ export function validTimezone(tz) {
 
 // Public view of a profile (never the key ring or hashes).
 export function publicUser(p) {
-  return { id: p.username, username: p.username, name: p.name, role: p.role, agent_name: p.agent_name, timezone: p.timezone, layout: p.layout, settings: p.settings };
+  return {
+    id: p.username, username: p.username, name: p.name, role: p.role, kind: p.kind || 'person', agent_name: p.agent_name, timezone: p.timezone, layout: p.layout, settings: p.settings,
+    finance: !p.disabled_at && (p.role === 'admin' || (p.permissions || []).includes(FINANCE)),
+  };
 }
 
 export async function getProfile(username) {
@@ -99,12 +119,19 @@ export async function listProfiles() {
   return out;
 }
 
-export async function createUser({ username, name, password, role = 'user', agentName = 'Fred', timezone = 'America/New_York' }) {
+// accountType 'agent': a read-only service login for an assistant (e.g. Fred, Valley Agent). It only ever sees the
+// Valley tools, can't be an admin, and has no sources, agent keys or personal windows.
+export async function createUser({ username, name, password, role = 'user', agentName = 'Fred', timezone = 'America/New_York', accountType = 'person', finance = false }) {
   username = normalizeUsername(username);
   validatePassword(password);
   if (!validTimezone(timezone || 'America/New_York')) throw new HttpError(400, `Unknown timezone "${timezone}". Use a name like America/New_York.`);
+  const agent = accountType === 'agent';
   const { keyring } = newKeyring(password);
-  const profile = newProfile({ username, name: String(name || username).slice(0, 100), role: role === 'admin' ? 'admin' : 'user', agent_name: String(agentName || 'Fred').slice(0, 40), timezone: timezone || 'America/New_York', keyring });
+  const profile = newProfile({
+    username, name: String(name || username).slice(0, 100), role: !agent && role === 'admin' ? 'admin' : 'user',
+    kind: agent ? 'agent' : 'person', permissions: agent || finance ? [FINANCE] : [],
+    agent_name: String(agent ? name || agentName : agentName || 'Fred').slice(0, 40), timezone: timezone || 'America/New_York', keyring,
+  });
   let created = false;
   await repo.updateJson(profilePath(username), (cur) => {
     if (cur) return undefined;
@@ -254,6 +281,7 @@ export async function accountFromToken(token) {
 
 // ---------------------------------------------------------------- agent keys
 export async function createAgentKey(acct, name, slugs) {
+  requirePerson(acct.user);
   const own = new Set(acct.user.connectors.map((c) => c.slug));
   const picked = [...new Set((slugs || []).map(String))];
   if (!picked.length || !picked.every((s) => own.has(s))) throw new HttpError(400, 'Pick at least one of your own sources.');

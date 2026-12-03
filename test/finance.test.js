@@ -1,0 +1,472 @@
+// Valley (Fulfil → Postgres) sync, queries and access control, end to end against a real Postgres and a fake Fulfil.
+// Needs a throwaway Postgres: TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/postgres npm test
+// (the test creates and drops its own database). Skipped when TEST_DATABASE_URL is not set.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import pg from 'pg';
+import { createFakeFulfil } from './fake-fulfil.js';
+
+const ADMIN_URL = process.env.TEST_DATABASE_URL;
+const skip = !ADMIN_URL && 'set TEST_DATABASE_URL to run the Valley tests';
+const DBNAME = `cheflmt_test_${process.pid}`;
+
+const day = 86400e3;
+const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+const ago = (n) => new Date(Date.parse(`${today}T00:00:00Z`) - n * day).toISOString().slice(0, 10);
+const FROM = ago(150);
+const PW = 'correct horse battery staple';
+
+let fake, sync, queries, db, server, BASE, accounts;
+const logs = [];
+const realLog = console.log;
+const realErr = console.error;
+
+class Client {
+  constructor() { this.cookie = ''; this.csrf = ''; }
+  async req(method, p, { body, bearer, headers = {} } = {}) {
+    const h = { ...headers };
+    if (this.cookie) h.Cookie = this.cookie;
+    if (this.csrf && method !== 'GET') h['X-CSRF-Token'] = this.csrf;
+    if (bearer) h.Authorization = `Bearer ${bearer}`;
+    if (body !== undefined) h['Content-Type'] = 'application/json';
+    const r = await fetch(BASE + p, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined });
+    for (const c of r.headers.getSetCookie()) if (c.startsWith('cc_session=')) this.cookie = c.split(';')[0];
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text() };
+  }
+  async login(u, pw = PW) {
+    const r = await this.req('POST', '/api/auth/login', { body: { email: u, password: pw } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    this.csrf = r.data.csrf;
+  }
+}
+const mcp = async (tok, method, params = {}) => (await new Client().req('POST', '/mcp', { bearer: tok, body: { jsonrpc: '2.0', id: 1, method, params } })).data;
+const callTool = async (tok, name, args = {}) => {
+  const r = await mcp(tok, 'tools/call', { name, arguments: args });
+  return { error: r.result.isError ? r.result.content[0].text : null, data: r.result.isError ? null : JSON.parse(r.result.content[0].text) };
+};
+
+function seed(f) {
+  f.define('company.company', ['party', 'currency']);
+  f.define('currency.currency', ['code', 'name']);
+  f.define('party.party', ['name', 'code', 'active']);
+  f.define('product.category', ['name', 'parent']);
+  f.define('product.uom', ['name', 'symbol']);
+  f.define('product.product', ['code', 'name', 'type', 'active', 'cost_price', 'list_price', 'default_uom', 'template', 'categories', 'quantity']);
+  f.define('stock.location', ['name', 'code', 'type', 'parent', 'active']);
+  // no sale.channel, account.budget(.line), account.statement(.line), account.payment on this "instance"
+  f.define('account.account.type', ['name', 'statement', 'receivable', 'payable', 'revenue', 'expense', 'stock']);
+  f.define('account.account', ['code', 'name', 'kind', 'type', 'parent', 'active', 'debit', 'credit', 'balance']);
+  f.define('account.journal', ['name', 'code', 'type']);
+  f.define('account.fiscalyear', ['name', 'start_date', 'end_date', 'state']);
+  f.define('account.period', ['name', 'start_date', 'end_date', 'fiscalyear', 'state', 'type']);
+  f.define('sale.sale', ['number', 'reference', 'party', 'sale_date', 'state', 'channel', 'warehouse', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'invoice_state', 'shipment_state']);
+  f.define('sale.line', ['sale', 'product', 'description', 'type', 'quantity', 'unit_price', 'amount']);
+  f.define('stock.shipment.out', ['number', 'customer', 'state', 'planned_date', 'effective_date', 'warehouse']);
+  f.define('stock.shipment.out.return', ['number', 'customer', 'state', 'planned_date', 'effective_date', 'warehouse']);
+  f.define('stock.shipment.in', ['number', 'supplier', 'state', 'planned_date', 'effective_date', 'warehouse']);
+  f.define('stock.move', ['product', 'quantity', 'from_location', 'to_location', 'planned_date', 'effective_date', 'state', 'unit_price', 'cost_price', 'shipment', 'origin']);
+  f.define('purchase.purchase', ['number', 'reference', 'party', 'purchase_date', 'state', 'warehouse', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'invoice_state', 'shipment_state']);
+  f.define('purchase.line', ['purchase', 'product', 'description', 'type', 'quantity', 'unit_price', 'amount', 'delivery_date']);
+  // this "instance" has no due_date on invoices
+  f.define('account.invoice', ['number', 'reference', 'type', 'party', 'invoice_date', 'accounting_date', 'state', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'amount_to_pay']);
+  f.define('account.invoice.line', ['invoice', 'product', 'account', 'description', 'type', 'quantity', 'unit_price', 'amount', 'origin']);
+  f.define('account.move', ['number', 'date', 'period', 'journal', 'state', 'origin']);
+  // and move lines can only be searched by move.date (no "date" field)
+  f.define('account.move.line', ['move', 'account', 'party', 'debit', 'credit', 'maturity_date', 'reconciliation', 'state', 'description']);
+
+  f.put('company.company', { id: 1, party: 1, currency: 1 });
+  f.put('currency.currency', { id: 1, code: 'USD', name: 'US Dollar' });
+  f.put('party.party', { id: 1, name: 'Valley Food Storage', active: true });
+  f.put('party.party', { id: 10, name: 'Smithfield Provisions', code: 'C10', active: true });
+  f.put('party.party', { id: 11, name: 'Jane Prepper', active: true });
+  f.put('party.party', { id: 12, name: 'Bulk Grain Supplier', active: true });
+  f.put('party.party', { id: 13, name: 'Old Inactive Co', active: false });
+  f.put('product.product', { id: 100, code: 'VFS-72HR', name: '72 Hour Kit', type: 'goods', active: true, cost_price: '20.00', list_price: '60.00', categories: [] });
+  f.put('product.product', { id: 101, code: 'VFS-BEEF', name: 'Freeze Dried Beef', type: 'goods', active: true, cost_price: '15.00', list_price: '40.00', categories: [] });
+  f.put('stock.location', { id: 5, name: 'Main Warehouse', code: 'WH', type: 'warehouse', active: true });
+  f.put('stock.location', { id: 6, name: 'Customers', type: 'customer', active: true });
+  f.put('account.account', { id: 200, code: '1100', name: 'Accounts Receivable', kind: 'receivable', active: true, debit: '600', credit: '0', balance: '600' });
+  f.put('account.account', { id: 201, code: '4000', name: 'Sales', kind: 'revenue', active: true, debit: '0', credit: '600', balance: '-600' });
+  f.put('account.account', { id: 202, code: '2000', name: 'Accounts Payable', kind: 'payable', active: true, debit: '0', credit: '300', balance: '-300' });
+  f.put('account.account', { id: 203, code: '1010', name: 'Operating Checking', kind: 'other', active: true, debit: '1000', credit: '0', balance: '1000' });
+  f.put('account.account', { id: 204, code: '3000', name: 'Owner Contributions', kind: 'other', active: true, debit: '0', credit: '1000', balance: '-1000' });
+  f.put('account.account', { id: 205, code: '5000', name: 'Cost of Goods Sold', kind: 'expense', active: true, debit: '200', credit: '0', balance: '200' });
+  f.put('account.account', { id: 206, code: '1200', name: 'Inventory', kind: 'stock', active: true, debit: '0', credit: '200', balance: '-200' });
+  f.put('account.journal', { id: 1, name: 'Revenue', code: 'REV', type: 'revenue' });
+  f.put('account.fiscalyear', { id: 1, name: '2026', start_date: '2026-01-01', end_date: '2026-12-31', state: 'open' });
+
+  // Sales: one too old (excluded), one old but still open (included), one shipped+invoiced, one open recent.
+  f.put('sale.sale', { id: 900, number: 'SO900', party: 10, sale_date: ago(200), state: 'done', untaxed_amount: '999.00', total_amount: '999.00' });
+  f.put('sale.sale', { id: 901, number: 'SO901', party: 10, sale_date: ago(190), state: 'processing', untaxed_amount: '50.00', total_amount: '50.00', shipment_state: 'waiting', invoice_state: 'none' });
+  f.put('sale.sale', { id: 1000, number: 'SO1000', reference: 'PO-SMITH-77', party: 10, sale_date: ago(110), state: 'done', untaxed_amount: '600.00', total_amount: '600.00', shipment_state: 'sent', invoice_state: 'paid' });
+  f.put('sale.sale', { id: 1001, number: 'SO1001', party: 11, sale_date: ago(5), state: 'confirmed', untaxed_amount: '120.00', total_amount: '120.00', shipment_state: 'waiting', invoice_state: 'none' });
+  f.put('sale.line', { id: 1, sale: 900, product: 100, quantity: '10', unit_price: '99.9', amount: '999.00', type: 'line' });
+  f.put('sale.line', { id: 2, sale: 901, product: 101, quantity: '1', unit_price: '50', amount: '50.00', type: 'line' });
+  f.put('sale.line', { id: 3, sale: 1000, product: 100, description: 'Kits for Smithfield', quantity: '10', unit_price: '60', amount: '600.00', type: 'line' });
+  f.put('sale.line', { id: 4, sale: 1001, product: 101, quantity: '3', unit_price: '40', amount: '120.00', type: 'line' });
+  f.put('stock.shipment.out', { id: 300, number: 'OUT300', customer: 10, state: 'done', planned_date: ago(109), effective_date: ago(109), warehouse: 5 });
+  f.put('stock.move', { id: 400, product: 100, quantity: '10', from_location: 5, to_location: 6, planned_date: ago(109), effective_date: ago(109), state: 'done', cost_price: '20', shipment: 'stock.shipment.out,300' });
+
+  f.put('purchase.purchase', { id: 7000, number: 'PO7000', party: 12, purchase_date: ago(30), state: 'confirmed', untaxed_amount: '300.00', total_amount: '300.00' });
+  f.put('purchase.line', { id: 1, purchase: 7000, product: 101, quantity: '20', unit_price: '15', amount: '300.00', type: 'line' });
+  f.put('stock.shipment.in', { id: 8000, number: 'IN8000', supplier: 12, state: 'assigned', planned_date: ago(10), warehouse: 5 });
+
+  // Invoices: an AR invoice 100 days old, an old-style credit note, a supplier bill.
+  f.put('account.invoice', { id: 5000, number: 'INV5000', type: 'out', party: 10, invoice_date: ago(100), state: 'posted', untaxed_amount: '600.00', total_amount: '600.00', amount_to_pay: '600.00' });
+  f.put('account.invoice', { id: 5001, number: 'CN5001', type: 'out_credit_note', party: 10, invoice_date: ago(90), state: 'paid', untaxed_amount: '50.00', total_amount: '50.00', amount_to_pay: '0' });
+  f.put('account.invoice', { id: 5002, number: 'BILL5002', type: 'in', party: 12, invoice_date: ago(3), state: 'posted', untaxed_amount: '300.00', total_amount: '300.00', amount_to_pay: '300.00' });
+  f.put('account.invoice.line', { id: 1, invoice: 5000, product: 100, account: 201, quantity: '10', unit_price: '60', amount: '600.00', type: 'line' });
+  f.put('account.invoice.line', { id: 2, invoice: 5001, product: 100, account: 201, quantity: '1', unit_price: '50', amount: '50.00', type: 'line' });
+  f.put('account.invoice.line', { id: 3, invoice: 5002, product: 101, quantity: '20', unit_price: '15', amount: '300.00', type: 'line' });
+  f.put('account.move', { id: 9000, number: 'M9000', date: ago(100), journal: 1, state: 'posted' });
+  f.put('account.move.line', { id: 1, move: 9000, account: 200, party: 10, debit: '600', credit: '0', description: 'Smithfield invoice' });
+  f.put('account.move.line', { id: 2, move: 9000, account: 201, party: 10, debit: '0', credit: '600' });
+  f.put('account.move', { id: 9001, number: 'M9001', date: ago(100), journal: 1, state: 'posted' });
+  f.put('account.move.line', { id: 3, move: 9001, account: 205, debit: '200', credit: '0' });
+  f.put('account.move.line', { id: 4, move: 9001, account: 206, debit: '0', credit: '200' });
+  f.put('account.move', { id: 9002, number: 'M9002', date: ago(140), journal: 1, state: 'posted' });
+  f.put('account.move.line', { id: 5, move: 9002, account: 203, debit: '1000', credit: '0' });
+  f.put('account.move.line', { id: 6, move: 9002, account: 204, debit: '0', credit: '1000' });
+  f.stock.set('5:100', 10);
+}
+
+const client = () => new (sync.FulfilClientForTests)();
+
+before(async () => {
+  if (skip) return;
+  const admin = new pg.Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  await admin.query(`DROP DATABASE IF EXISTS ${DBNAME}`);
+  await admin.query(`CREATE DATABASE ${DBNAME}`);
+  await admin.end();
+  const u = new URL(ADMIN_URL);
+  u.pathname = `/${DBNAME}`;
+  fake = createFakeFulfil();
+  seed(fake);
+  Object.assign(process.env, {
+    DATABASE_URL: u.toString(),
+    FINANCE_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
+    FULFIL_BASE_URL: await fake.listen(),
+    FULFIL_API_KEY: 'test-key',
+    FULFIL_BACKFILL_FROM: FROM,
+    FULFIL_PAGE_SIZE: '2', // tiny pages so paging and checkpoints are exercised
+    CRON_SECRET: 'a-test-cron-secret-1234567890',
+    DATA_DIR: 'memory',
+  });
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.VERCEL;
+  // Capture everything printed so the test can prove no record contents are logged.
+  console.log = (...a) => { logs.push(a.join(' ')); };
+  console.error = (...a) => { logs.push(a.join(' ')); };
+
+  const mod = await import('../src/finance/sync.js');
+  const { FulfilClient } = await import('../src/finance/fulfil.js');
+  const cfg = () => ({ baseUrl: process.env.FULFIL_BASE_URL, apiKey: 'test-key', minIntervalMs: 0, backoffMs: 1 });
+  sync = { ...mod, FulfilClientForTests: class extends FulfilClient { constructor() { super(cfg()); } } };
+  queries = await import('../src/finance/queries.js');
+  db = await import('../src/finance/db.js');
+  const { handle } = await import('../src/router.js');
+  accounts = await import('../src/accounts.js');
+  server = http.createServer(handle);
+  await new Promise((r) => server.listen(0, r));
+  BASE = `http://127.0.0.1:${server.address().port}`;
+  await accounts.bootstrap();
+  await accounts.createUser({ username: 'boss', name: 'Boss Admin', password: PW, role: 'admin' });
+  await accounts.createUser({ username: 'plain', name: 'Plain User', password: PW });
+});
+
+after(async () => {
+  console.log = realLog;
+  console.error = realErr;
+  if (skip) return;
+  server?.close();
+  await fake?.close();
+  await db?.closePool();
+  const admin = new pg.Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  await admin.query(`DROP DATABASE IF EXISTS ${DBNAME}`);
+  await admin.end();
+});
+
+test('backfill pulls the window plus open documents, skips missing models and fields, and finishes', { skip }, async () => {
+  fake.state.fail429 = 1; // the first call is rate-limited and retried
+  let r;
+  for (let i = 0; i < 5; i++) {
+    r = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+  }
+  const st = new Map((await db.query('SELECT * FROM valley.sync_state')).rows.map((x) => [x.model, x]));
+  for (const k of ['sale_channel', 'budget', 'budget_line', 'statement', 'statement_line', 'payment']) assert.equal(st.get(k).phase, 'unavailable', k);
+  for (const k of ['party', 'sale', 'sale_line', 'invoice', 'move_line', 'purchase']) assert.equal(st.get(k).phase, 'incremental', k);
+  assert.deepEqual(st.get('invoice').invalid_fields, ['due_date']);
+  assert.deepEqual(st.get('move_line').invalid_fields, ['date']);
+  assert.equal(st.get('move_line').domain_variant, 1, 'fell back to searching move lines by move.date');
+
+  const sales = (await db.query('SELECT id FROM valley.sale ORDER BY id')).rows.map((x) => x.id);
+  assert.deepEqual(sales, [901, 1000, 1001], 'old closed order excluded; old open order included');
+  assert.deepEqual((await db.query('SELECT id FROM valley.sale_line ORDER BY id')).rows.map((x) => x.id), [2, 3, 4]);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.party')).rows[0].n, 5, 'inactive parties too');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.move_line')).rows[0].n, 6);
+});
+
+test('sensitive columns are encrypted at rest', { skip }, async () => {
+  const p = (await db.query('SELECT name_enc FROM valley.party WHERE id = 10')).rows[0].name_enc;
+  assert.ok(Buffer.isBuffer(p) && !p.toString('latin1').includes('Smithfield'));
+  const { open } = await import('../src/finance/secure.js');
+  assert.equal(open(p), 'Smithfield Provisions');
+  const s = (await db.query('SELECT reference_enc FROM valley.sale WHERE id = 1000')).rows[0].reference_enc;
+  assert.ok(!s.toString('latin1').includes('PO-SMITH'));
+  const dump = JSON.stringify((await db.query('SELECT * FROM valley.sale_line')).rows);
+  assert.ok(!dump.includes('Kits for Smithfield'));
+});
+
+test('incremental sync picks up edits and new records; weekly removes deletions', { skip }, async () => {
+  fake.put('sale.sale', { id: 1001, state: 'processing' });
+  fake.put('sale.sale', { id: 1002, number: 'SO1002', party: 11, sale_date: ago(1), state: 'confirmed', untaxed_amount: '80.00', create_date: Date.now() });
+  const r = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(r.ok, true);
+  const rows = new Map((await db.query('SELECT id, state, untaxed_amount FROM valley.sale')).rows.map((x) => [x.id, x]));
+  assert.equal(rows.get(1001).state, 'processing');
+  assert.equal(rows.get(1002).untaxed_amount, '80.00');
+
+  fake.remove('sale.sale', 1002);
+  const w = await sync.runWeekly({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(w.ok, true, JSON.stringify(w));
+  assert.equal((await db.query('SELECT 1 FROM valley.sale WHERE id = 1002')).rowCount, 0);
+  assert.equal((await db.query('SELECT 1 FROM valley.sale WHERE id = 1001')).rowCount, 1);
+});
+
+test('nightly: balances, inventory value, AR/AP aging', { skip }, async () => {
+  const r = await sync.runNightly({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const inv = (await db.query('SELECT * FROM valley.inventory_snapshot')).rows;
+  assert.equal(inv.length, 1);
+  assert.equal(Number(inv[0].value), 200);
+  const ar = (await db.query("SELECT * FROM valley.aging_snapshot WHERE side = 'out' AND party_id = 10")).rows[0];
+  assert.equal(Number(ar.d90_plus), 600);
+  const bal = (await db.query('SELECT count(DISTINCT as_of)::int AS n FROM valley.account_balance')).rows[0].n;
+  assert.equal(bal, 2, 'opening balance + today');
+});
+
+test('queries: overview, sales, AR/AP, purchasing, inventory, customers, ledger', { skip }, async () => {
+  const o = await queries.overview({});
+  assert.equal(o.company, 'Valley Food Storage');
+  assert.equal(o.receivables.open_total, 600);
+  assert.equal(o.receivables.over_60_days_past_due, 600);
+  assert.equal(o.payables.open_total, 300);
+  assert.equal(o.inventory.value, 200);
+  assert.equal(o.shipped_not_invoiced.count, 0);
+
+  const s = await queries.sales({ from: FROM, to: today, group_by: 'customer' });
+  assert.equal(s.totals.invoiced_revenue, 550, 'credit note subtracted');
+  assert.equal(s.rows[0].customer, 'Smithfield Provisions');
+  const m = await queries.sales({ from: FROM, to: today, group_by: 'month' });
+  assert.ok(m.rows.length >= 2);
+
+  const ar = await queries.receivables({});
+  assert.equal(ar.aging.d90_plus, 600);
+  assert.equal(ar.largest_customers[0].name, 'Smithfield Provisions');
+  const ap = await queries.payables({});
+  assert.equal(ap.aging.total, 300);
+  assert.equal(ap.largest_suppliers[0].name, 'Bulk Grain Supplier');
+
+  const p = await queries.purchasing({ from: FROM, to: today });
+  assert.equal(p.open_purchase_orders.untaxed, 300);
+  assert.equal(p.late_receipts[0].number, 'IN8000');
+
+  const i = await queries.inventory({ query: '72' });
+  assert.equal(i.top_products_by_value[0].sku, 'VFS-72HR');
+
+  const c = await queries.customers({ query: 'smith', from: FROM, to: today });
+  assert.equal(c.customers.length, 1);
+  assert.equal(c.customers[0].invoiced_revenue, 550);
+  const one = await queries.customer({ customer_id: 10, from: FROM, to: today });
+  assert.equal(one.open_invoices[0].open, 600);
+
+  const l = await queries.ledger({ from: FROM, to: today });
+  assert.equal(l.totals_by_category.revenue, -600);
+  assert.equal(l.totals_by_category.ar, 600);
+  const oo = await queries.openOrders({});
+  assert.equal(oo.open_orders, 2);
+});
+
+test('access: agent accounts see only Valley tools; people need the finance permission', { skip }, async () => {
+  const A = new Client();
+  await A.login('boss');
+  for (const [username, name] of [['fred', 'Fred'], ['valley-agent', 'Valley Agent']]) {
+    const r = await A.req('POST', '/api/admin/users', { body: { username, name, password: PW, account_type: 'agent' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.user.kind, 'agent');
+    assert.equal(r.data.user.finance, true);
+  }
+  const F = new Client();
+  await F.login('fred');
+  const tok = (await F.req('POST', '/api/mcp-tokens', { body: { name: 'Fred' } })).data.token;
+  const list = (await mcp(tok, 'tools/list')).result.tools.map((t) => t.name);
+  assert.ok(list.length >= 10 && list.every((n) => n.startsWith('valley_')), list.join(','));
+  const init = (await mcp(tok, 'initialize', { protocolVersion: '2025-06-18' })).result;
+  assert.match(init.instructions, /read-only access to Valley Food Storage/);
+  const ov = await callTool(tok, 'valley_overview');
+  assert.equal(ov.error, null);
+  assert.equal(ov.data.receivables.open_total, 600);
+  assert.match((await callTool(tok, 'search', { query: 'x' })).error, /Unknown tool/);
+  assert.match((await callTool(tok, 'add_todo', { title: 'x' })).error, /Unknown tool/);
+  assert.equal((await F.req('POST', '/api/connectors', { body: { slug: 'gmail' } })).status, 403);
+  assert.equal((await F.req('POST', '/api/agent-keys', { body: { name: 'x', connectors: ['gmail'] } })).status, 403);
+  assert.equal((await F.req('GET', '/api/admin/valley/sync')).status, 403);
+
+  // The second agent connects the same way.
+  const V = new Client();
+  await V.login('valley-agent');
+  const vtok = (await V.req('POST', '/api/mcp-tokens', { body: { name: 'Valley Agent' } })).data.token;
+  assert.equal((await callTool(vtok, 'valley_customers', { query: 'smith' })).data.customers[0].name, 'Smithfield Provisions');
+
+  // A person without finance sees no Valley tools until an admin grants it.
+  const P = new Client();
+  await P.login('plain');
+  const ptok = (await P.req('POST', '/api/mcp-tokens', { body: { name: 'Claude' } })).data.token;
+  assert.ok(!(await mcp(ptok, 'tools/list')).result.tools.some((t) => t.name.startsWith('valley_')));
+  assert.match((await callTool(ptok, 'valley_overview')).error, /Unknown tool/);
+  assert.equal((await A.req('PATCH', '/api/admin/users/plain', { body: { finance: true } })).data.finance, true);
+  assert.equal((await callTool(ptok, 'valley_overview')).error, null);
+  assert.ok((await mcp(ptok, 'tools/list')).result.tools.some((t) => t.name === 'search'), 'people keep their personal tools');
+  await A.req('PATCH', '/api/admin/users/plain', { body: { finance: false } });
+  assert.match((await callTool(ptok, 'valley_overview')).error, /Unknown tool/);
+
+  // Disabling an agent cuts it off.
+  await A.req('PATCH', '/api/admin/users/fred', { body: { disabled: true } });
+  assert.equal((await new Client().req('POST', '/mcp', { bearer: tok, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).status, 401);
+
+  // Admin sees sync progress (no figures).
+  const st = await A.req('GET', '/api/admin/valley/sync');
+  assert.equal(st.status, 200);
+  assert.ok(!JSON.stringify(st.data).includes('Smithfield'));
+});
+
+test('analysis: margin, cash forecast, statements, exceptions', { skip }, async () => {
+  const an = await import('../src/finance/analysis.js');
+  const m = await an.margin({ from: FROM, to: today });
+  assert.equal(m.basis, 'ledger', 'COGS accounts exist, so the ledger is used');
+  assert.equal(m.totals.ledger.revenue, 600);
+  assert.equal(m.totals.ledger.cogs, 200);
+  assert.equal(m.totals.estimate.revenue, 550, 'credit note subtracted');
+  assert.equal(m.totals.estimate.cogs, 180, 'shipment cost 20 x 10, less the credited unit at product cost');
+  assert.equal(m.top_products[0].sku, 'VFS-72HR');
+
+  const f = await an.forecast({});
+  assert.equal(f.starting_cash, 1000, 'cash account picked from its name');
+  assert.equal(f.weeks.length, 13);
+  assert.equal(f.weeks[0].includes_overdue_receivables, 600);
+  assert.equal(f.other_weekly, 0);
+  assert.equal(f.weeks.at(-1).closing, 1000 + 600 + 170 - 300 - 300, 'AR + open orders in, AP + open POs out');
+  assert.equal(f.weeks_below_zero, 0);
+  assert.equal((await an.forecast({ other_weekly: 200 })).weeks_below_zero > 0, true, 'an override flows through');
+
+  const st = await an.statements({ from: FROM, to: today });
+  assert.equal(st.income_statement.total.revenue, 600);
+  assert.equal(st.income_statement.total.gross_profit, 400);
+  assert.equal(st.balance_sheet.cash, 1000);
+  const arCheck = st.reconciliation.find((x) => x.check.startsWith('Receivables'));
+  assert.equal(arCheck.ok, true, JSON.stringify(arCheck));
+
+  const b = await an.budget({});
+  assert.equal(b.available, false, 'this instance has no budget module');
+
+  const { exceptions, THRESHOLDS } = await import('../src/finance/exceptions.js');
+  const keep = { ...THRESHOLDS };
+  Object.assign(THRESHOLDS, { ar_customer_over_60: 100, ar_over_90_total: 100 });
+  try {
+    const ex = await exceptions({});
+    const titles = ex.items.map((x) => x.title).join(' | ');
+    assert.match(titles, /1 customer more than 60 days past due/);
+    assert.match(titles, /\$600 of receivables over 90 days past due/);
+    assert.match(titles, /1 supplier shipment more than 7 days late/);
+    assert.match(titles, /order.* open more than 14 days without shipping/);
+    assert.equal(ex.items[0].severity, 'critical', 'most severe first');
+    assert.ok(ex.items.every((x) => x.link.startsWith('/')));
+  } finally {
+    Object.assign(THRESHOLDS, keep);
+  }
+});
+
+test('Valley pages and My dashboard: finance people only, agents use MCP', { skip }, async () => {
+  const A = new Client();
+  await A.login('boss');
+  for (const section of ['overview', 'receivables', 'sales', 'margin', 'payables', 'cash', 'inventory', 'purchasing', 'budget', 'ledger']) {
+    const r = await A.req('GET', `/api/valley/${section}?from=${FROM}&to=${today}`);
+    assert.equal(r.status, 200, `${section}: ${JSON.stringify(r.data).slice(0, 300)}`);
+    assert.equal(r.data.section, section);
+    assert.equal(r.data.from, FROM);
+  }
+  const ov = (await A.req('GET', '/api/valley/overview')).data;
+  assert.equal(ov.cash_today, 1000);
+  assert.ok(ov.monthly_sales.length >= 2 && ov.balances.length >= 2);
+  assert.ok(Array.isArray(ov.exceptions.items));
+  assert.equal((await A.req('GET', '/api/valley/nope')).status, 404);
+  assert.equal((await A.req('GET', '/api/valley/sales?from=2026-13-99')).status, 400);
+  assert.equal((await A.req('GET', '/api/valley/cash?other_weekly=-5')).status, 400);
+
+  const P = new Client();
+  await P.login('plain');
+  assert.equal((await P.req('GET', '/api/valley/overview')).status, 403);
+  assert.equal((await new Client().req('GET', '/api/valley/overview')).status, 401);
+  const V = new Client();
+  await V.login('valley-agent');
+  assert.equal((await V.req('GET', '/api/valley/overview')).status, 403, 'agent accounts get the MCP tools, not the pages');
+  assert.equal((await V.req('GET', '/api/my')).status, 403);
+
+  // Steve-style account: finance permission and key accounts; Valley figures appear only for a matching customer.
+  await accounts.createUser({ username: 'stevelike', name: 'Steve Like', password: PW, finance: true });
+  await accounts.updateProfile('stevelike', (c) => ({ ...c, settings: { ...c.settings, key_accounts: ["Nathan's", 'Smithfield', 'Monogram', 'Fillo Factory'] } }));
+  const S = new Client();
+  await S.login('stevelike');
+  const my = (await S.req('GET', '/api/my')).data;
+  assert.deepEqual(my.key_accounts.map((x) => x.name), ["Nathan's", 'Smithfield', 'Monogram', 'Fillo Factory']);
+  assert.equal(my.finance, true);
+  assert.equal(my.valley.headline.cash_today, 1000);
+  assert.equal(my.valley.key_account_matches.Smithfield.valley_name, 'Smithfield Provisions');
+  assert.equal(my.valley.key_account_matches["Nathan's"], undefined);
+  assert.equal(my.valley.cash_outlook.weeks.length, 13);
+  const pm = (await P.req('GET', '/api/my')).data;
+  assert.equal(pm.finance, false);
+  assert.equal(pm.valley, undefined, 'no Valley figures without the permission');
+
+  // Account mapping: admin only; the mapping changes the statements.
+  assert.equal((await S.req('GET', '/api/admin/valley/accounts')).status, 403);
+  const accts = (await A.req('GET', '/api/admin/valley/accounts')).data.accounts;
+  const owner = accts.find((x) => x.code === '3000');
+  assert.equal(owner.category, 'equity');
+  assert.equal(owner.guessed, true);
+  assert.equal((await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'bogus' } })).status, 400);
+  assert.equal((await A.req('PUT', '/api/admin/valley/accounts/999999', { body: { category: 'cash' } })).status, 404);
+  assert.equal((await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'cash' } })).status, 200);
+  assert.equal((await A.req('GET', '/api/valley/overview')).data.cash_today, 0, 'checking + contributions now net to zero');
+  await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'auto' } });
+  assert.equal((await A.req('GET', '/api/admin/valley/accounts')).data.accounts.find((x) => x.code === '3000').guessed, true);
+
+  // The new MCP tools answer for a finance account.
+  const tok = (await V.req('POST', '/api/mcp-tokens', { body: { name: 'Valley Agent 2' } })).data.token;
+  for (const name of ['valley_margin', 'valley_cash_forecast', 'valley_budget', 'valley_statements', 'valley_needs_attention']) {
+    const r = await callTool(tok, name, {});
+    assert.equal(r.error, null, `${name}: ${r.error}`);
+  }
+});
+
+test('cron endpoints need the secret and return no figures', { skip }, async () => {
+  const c = new Client();
+  assert.equal((await c.req('GET', '/api/cron/fulfil-sync')).status, 401);
+  assert.equal((await c.req('GET', '/api/cron/fulfil-sync', { bearer: 'wrong-secret-wrong-secret' })).status, 401);
+  // The cron route builds its own client from the environment, which points at the fake.
+  const r = await c.req('GET', '/api/cron/fulfil-sync', { bearer: process.env.CRON_SECRET });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.ok, true);
+  assert.deepEqual(Object.keys(r.data).sort(), ['ok', 'run']);
+});
+
+test('nothing printed contains record contents', { skip }, async () => {
+  const all = logs.join('\n');
+  for (const s of ['Smithfield', 'Jane Prepper', 'Bulk Grain', 'PO-SMITH', '600.00']) assert.ok(!all.includes(s), `log leaked ${s}`);
+});

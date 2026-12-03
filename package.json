@@ -2,7 +2,7 @@
   "name": "chef-lmt-dashboard",
   "version": "0.2.0",
   "private": true,
-  "description": "Personal and business dashboard for Chef LMT Foods. Data is stored encrypted in this GitHub repo (branch \"data\"); Claude connects over MCP.",
+  "description": "Personal and business dashboard for Chef LMT Foods. Personal data is stored encrypted in this GitHub repo (branch \"data\"); Valley Food Storage's Fulfil data is synced to Postgres. Claude connects over MCP.",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -10,6 +10,14 @@
   "scripts": {
     "dev": "node server.js",
     "demo-agent": "node scripts/demo-agent.js",
-    "test": "node --test test/app.test.js"
+    "test": "node --test test/*.test.js",
+    "vercel-build": "node scripts/migrate-on-deploy.js",
+    "db:migrate": "node scripts/fulfil.js migrate",
+    "fulfil:probe": "node scripts/fulfil.js probe --counts",
+    "fulfil:backfill": "node scripts/fulfil.js backfill",
+    "fulfil:status": "node scripts/fulfil.js status"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }

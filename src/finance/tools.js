@@ -1,0 +1,116 @@
+// Valley Food Storage MCP tools: read-only, and only listed for / callable by accounts with finance access
+// (admins, people granted "finance", and the read-only agent accounts). Gating happens in src/tools.js and src/mcp.js.
+import * as q from './queries.js';
+import * as an from './analysis.js';
+import { exceptions } from './exceptions.js';
+
+const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const date = (d) => ({ type: 'string', description: `${d} (YYYY-MM-DD). Defaults to the last five months through today.` });
+const int = (description) => ({ type: 'integer', description });
+
+const V = 'Valley Food Storage (from Fulfil, its system of record).';
+
+export const FINANCE_TOOLS = [
+  {
+    name: 'valley_data_status',
+    description: `How fresh the ${V} data is: when each part last synced, and whether the first sync is still running. Check this when numbers look off.`,
+    input_schema: obj({}),
+    run: () => q.dataStatus(),
+  },
+  {
+    name: 'valley_overview',
+    description: `Headline numbers for ${V} for a month (default: this month to date) vs the prior month: invoiced revenue, orders booked, purchases, open AR (and over 60 days), open AP (and due within 7 days), inventory value, open orders, shipped-but-not-invoiced.`,
+    input_schema: obj({ month: { type: 'string', description: 'YYYY-MM. Default: the current month.' } }),
+    run: (u, a) => q.overview(a),
+  },
+  {
+    name: 'valley_sales',
+    description: `Sales for ${V}: orders booked and invoiced revenue (before tax, credit notes subtracted) grouped by month, week, customer, product or channel. Filter to one customer or product with their ids.`,
+    input_schema: obj({
+      from: date('Start date'), to: date('End date'),
+      group_by: { type: 'string', enum: ['month', 'week', 'customer', 'product', 'channel'], description: 'Default month.' },
+      customer_id: int('Only this customer (id from valley_customers).'),
+      product_id: int('Only this product (id from valley_sales by product or valley_inventory).'),
+      limit: int('Max rows (default 25, max 200).'),
+    }),
+    run: (u, a) => q.sales(a),
+  },
+  {
+    name: 'valley_open_orders',
+    description: `Open sales orders for ${V} (confirmed or processing): count, value, split by shipment state, and the largest with days open.`,
+    input_schema: obj({ limit: int('How many of the largest to list (default 15).') }),
+    run: (u, a) => q.openOrders(a),
+  },
+  {
+    name: 'valley_receivables',
+    description: `Accounts receivable for ${V}: aging buckets, DSO, amounts coming due, and the customers owing the most.`,
+    input_schema: obj({ limit: int('How many customers to list (default 15).') }),
+    run: (u, a) => q.receivables(a),
+  },
+  {
+    name: 'valley_payables',
+    description: `Accounts payable for ${V}: aging buckets, what is due in the next 7 and 8-14 days, and the suppliers owed the most.`,
+    input_schema: obj({ limit: int('How many suppliers to list (default 15).') }),
+    run: (u, a) => q.payables(a),
+  },
+  {
+    name: 'valley_purchasing',
+    description: `Purchasing and receiving for ${V}: purchase orders by month, open POs, top suppliers, receipts by month and late receipts.`,
+    input_schema: obj({ from: date('Start date'), to: date('End date'), limit: int('Rows per list (default 15).') }),
+    run: (u, a) => q.purchasing(a),
+  },
+  {
+    name: 'valley_inventory',
+    description: `Inventory for ${V} from the latest nightly snapshot: value by warehouse, top products by value with days of supply. Search by SKU or product name.`,
+    input_schema: obj({ query: { type: 'string', description: 'SKU or product name contains…' }, location_id: int('Only this warehouse.'), limit: int('Products to list (default 20).') }),
+    run: (u, a) => q.inventory(a),
+  },
+  {
+    name: 'valley_customers',
+    description: `Find ${V} customers by name, or list the top customers: invoiced revenue and orders in the period, open receivable, last order date. Returns customer_id for the other tools.`,
+    input_schema: obj({ query: { type: 'string', description: 'Name contains… (omit for the top customers).' }, from: date('Start date'), to: date('End date'), limit: int('Max customers (default 20).') }),
+    run: (u, a) => q.customers(a),
+  },
+  {
+    name: 'valley_customer',
+    description: `One ${V} customer in detail: monthly orders and invoiced revenue, top products, open orders and open invoices with days past due.`,
+    input_schema: obj({ customer_id: int('From valley_customers.'), from: date('Start date'), to: date('End date') }, ['customer_id']),
+    run: (u, a) => q.customer(a),
+  },
+  {
+    name: 'valley_ledger',
+    description: `${V} general ledger: posted debits and credits by account (or by account and month), with totals by category (revenue, expense, AR, AP, inventory). Filter by account code prefix.`,
+    input_schema: obj({ from: date('Start date'), to: date('End date'), group_by: { type: 'string', enum: ['account', 'month'] }, account_code: { type: 'string', description: 'Account code starts with…' } }),
+    run: (u, a) => q.ledger(a),
+  },
+  {
+    name: 'valley_margin',
+    description: `Gross margin and COGS for ${V} by month (ledger basis when COGS accounts exist, otherwise an estimate from shipment cost), plus the products and customers with the most revenue and the thinnest margins.`,
+    input_schema: obj({ from: date('Start date'), to: date('End date'), limit: int('Rows per list (default 15).') }),
+    run: (u, a) => an.margin(a),
+  },
+  {
+    name: 'valley_cash_forecast',
+    description: `Cash for ${V}: today's bank balances, weekly cash in/out for the last 13 weeks, month-end cash, and a 13-week forecast from open receivables, payables, sales and purchase orders (assumptions listed). Pass other_weekly to override the weekly payroll/rent/other spending estimate.`,
+    input_schema: obj({ from: date('Start date for the month-end history'), to: date('End date'), other_weekly: { type: 'number', description: 'Weekly spending with no bill in Fulfil (default: average weekly operating expense of the last 8 weeks).' } }),
+    run: (u, a) => an.cash(a),
+  },
+  {
+    name: 'valley_budget',
+    description: `Budget vs actual for ${V} from budgets entered in Fulfil: budget to date (prorated), actual, and variance by category and account.`,
+    input_schema: obj({ as_of: { type: 'string', description: 'YYYY-MM-DD (default today).' } }),
+    run: (u, a) => an.budget(a),
+  },
+  {
+    name: 'valley_statements',
+    description: `${V} income statement by month (revenue, COGS, gross profit, operating expenses, net income), today's balance sheet by category, and checks that receivables, payables and inventory agree with the ledger.`,
+    input_schema: obj({ from: date('Start date'), to: date('End date') }),
+    run: (u, a) => an.statements(a),
+  },
+  {
+    name: 'valley_needs_attention',
+    description: `What needs attention at ${V} right now: overdue customers, bills due beyond cash, shipped-not-invoiced orders, late supplier shipments, margin drops, budget overruns, slow stock, a negative cash forecast, stale data.`,
+    input_schema: obj({ limit: int('Max items (default 12).') }),
+    run: async (u, a) => { await q.ready(); return { ...(await q.meta()), ...(await exceptions({ limit: q.lim(a.limit, 12, 50) })) }; },
+  },
+].map((t) => ({ ...t, readOnly: true, finance: true }));

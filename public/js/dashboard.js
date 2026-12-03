@@ -7,6 +7,8 @@ const W = {}; // window renderers
 // ------------------------------------------------------------------ boot
 (async function boot() {
   me = await loadMe();
+  // Read-only agent logins (Fred, Valley Agent) have no personal dashboard: they only connect Claude.
+  if (me.user.kind === 'agent') { location.replace('/settings'); return; }
   topbar('home');
   layout = me.user.layout && me.user.layout.length ? me.user.layout : ['brief', 'messages', 'calendar', 'priority', 'todos', 'approvals'];
   const first = me.user.name.split(' ')[0];

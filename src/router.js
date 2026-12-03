@@ -15,6 +15,9 @@ import { PERSONAL_SOURCES, CATALOG } from './catalog.js';
 import { handleMcp } from './mcp.js';
 import * as oauth from './oauth.js';
 import { routines } from './routines.js';
+import { requireFinance, requirePerson, hasFinance } from './finance/access.js';
+import { safeError, financeKey } from './finance/secure.js';
+import { safeEqual } from './crypto.js';
 
 const routes = [];
 const on = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern}$`), handler });
@@ -229,6 +232,7 @@ on('GET', '/api/connectors', async (req, res) => {
 
 on('POST', '/api/connectors', async (req, res) => {
   const { user } = await requireSession(req);
+  requirePerson(user);
   const b = await readJson(req);
   const slug = String(b.slug || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
   if (!slug) throw new HttpError(400, 'A source needs a short id like "gmail" or "outlook-work".');
@@ -294,7 +298,7 @@ on('GET', '/api/admin/overview', async (req, res) => {
   const people = await listProfiles();
   json(res, {
     users: people.map((p) => ({
-      id: p.username, name: p.name, email: p.username, role: p.role, agent_name: p.agent_name, created_at: p.created_at, disabled_at: p.disabled_at,
+      id: p.username, name: p.name, email: p.username, role: p.role, kind: p.kind || 'person', finance: publicUser(p).finance, agent_name: p.agent_name, created_at: p.created_at, disabled_at: p.disabled_at,
       signed_in_once: !!p.keyring, claude_connections: (p.tokens || []).length, agent_keys: (p.agent_keys || []).filter((k) => !k.revoked_at).length,
       last_push: (p.connectors || []).map((c) => c.last_push_at).filter(Boolean).sort().at(-1) || null,
     })),
@@ -305,17 +309,26 @@ on('GET', '/api/admin/overview', async (req, res) => {
 on('POST', '/api/admin/users', async (req, res) => {
   await requireAdmin(req);
   const b = await readJson(req);
-  const p = await createUser({ username: b.username || b.email, name: String(b.name || '').trim(), password: b.password, agentName: b.agent_name, timezone: b.timezone, role: b.role });
+  const p = await createUser({ username: b.username || b.email, name: String(b.name || '').trim(), password: b.password, agentName: b.agent_name, timezone: b.timezone, role: b.role, accountType: b.account_type === 'agent' ? 'agent' : 'person', finance: b.finance === true });
   json(res, { user: publicUser(p) }, 201);
 });
 
 on('PATCH', '/api/admin/users/([a-z0-9._-]+)', async (req, res, m) => {
   const { user } = await requireAdmin(req);
   const b = await readJson(req);
-  if (m[1] === user.username) throw new HttpError(400, "You can't disable yourself.");
-  const r = await updateProfile(m[1], (cur) => ({ ...cur, disabled_at: b.disabled ? new Date().toISOString() : null }));
+  if (m[1] === user.username && b.disabled !== undefined) throw new HttpError(400, "You can't disable yourself.");
+  const r = await updateProfile(m[1], (cur) => {
+    const next = { ...cur };
+    if (b.disabled !== undefined) next.disabled_at = b.disabled ? new Date().toISOString() : null;
+    if (b.finance !== undefined) {
+      const perms = new Set(cur.permissions || []);
+      if (b.finance) perms.add('finance'); else perms.delete('finance');
+      next.permissions = [...perms];
+    }
+    return next;
+  });
   if (!r) throw new HttpError(404, 'Not found.');
-  json(res, { id: m[1], disabled_at: r.disabled_at });
+  json(res, { id: m[1], disabled_at: r.disabled_at, finance: publicUser(r).finance });
 });
 
 // ------------------------------------------------------------------ agent push API (per-agent keys)
@@ -335,6 +348,124 @@ on('GET', '/api/agent/actions', async (req, res) => json(res, { actions: await p
 on('POST', '/api/agent/actions/(\\d+)/result', async (req, res, m) => json(res, await actionResult(await requireAgent(req), idOf(m), await readJson(req))));
 on('POST', '/api/agent/approvals', async (req, res) => json(res, await agentApproval(await requireAgent(req), await readJson(req)), 201));
 on('POST', '/api/agent/briefs', async (req, res) => json(res, await agentBrief(await requireAgent(req), await readJson(req)), 201));
+
+// ------------------------------------------------------------------ Valley (Fulfil) sync
+// Finance code is loaded only when used, so the personal dashboard keeps working without a database.
+const valley = () => import('./finance/sync.js');
+
+// Errors from the sync can quote data; only sanitized text leaves these routes.
+async function valleyRoute(res, fn, failure = 'The Valley sync hit an error; see Admin → Valley sync.') {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    if (e.status === 400 || e.status === 404) throw new HttpError(e.status, e.message);
+    // Only the scrubbed message is logged: no figures, names or connection strings.
+    console.error('valley route error:', safeError(e));
+    if (e.code === 'NO_DATABASE' || e.code === 'FINANCE_KEY' || e.code === 'NO_FULFIL_KEY' || e.code === 'NO_FULFIL_SUBDOMAIN') throw new HttpError(503, e.message);
+    throw new HttpError(500, failure);
+  }
+}
+
+// Vercel Cron calls these with "Authorization: Bearer $CRON_SECRET". They return no figures.
+const CRON_JOBS = { 'fulfil-sync': 'runSync', 'fulfil-nightly': 'runNightly', 'fulfil-weekly': 'runWeekly' };
+on('GET', '/api/cron/(fulfil-sync|fulfil-nightly|fulfil-weekly)', async (req, res, m) => {
+  const secret = process.env.CRON_SECRET || '';
+  if (secret.length < 16) throw new HttpError(503, 'CRON_SECRET is not set.');
+  if (!safeEqual(String(req.headers.authorization || ''), `Bearer ${secret}`)) throw new HttpError(401, 'Unauthorized.');
+  await valleyRoute(res, async () => {
+    // The schema first (needs only DATABASE_URL), so it exists even before the Fulfil and encryption keys are set.
+    await (await import('./finance/db.js')).migrate();
+    financeKey();
+    const mod = await valley();
+    const r = await mod[CRON_JOBS[m[1]]]({ deadline: Date.now() + 250e3 });
+    json(res, { ok: r.ok, skipped: r.skipped || undefined, run: r.run, failed: r.failed?.length ? r.failed : undefined });
+  });
+});
+
+// Admin: sync progress (models, phases, errors; never figures) and a manual run.
+on('GET', '/api/admin/valley/sync', async (req, res) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  await valleyRoute(res, async () => json(res, await (await valley()).syncStatus()));
+});
+
+on('POST', '/api/admin/valley/sync', async (req, res) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  rateLimit(`valley-sync:${user.username}`, 6, 600);
+  await valleyRoute(res, async () => {
+    financeKey();
+    const r = await (await valley()).runSync({ deadline: Date.now() + 250e3 });
+    json(res, { ok: r.ok, skipped: r.skipped || undefined, run: r.run, failed: r.failed });
+  });
+});
+
+// ------------------------------------------------------------------ Valley dashboard pages (finance permission only)
+// Agent accounts are read-only MCP logins: they get the Valley tools, not the web pages.
+const pages = () => import('./finance/pages.js');
+const PAGE_FAIL = 'Valley figures could not be loaded right now. Try again in a minute.';
+
+async function financePerson(req) {
+  const acct = await requireSession(req);
+  requirePerson(acct.user);
+  requireFinance(acct.user);
+  return acct;
+}
+
+on('GET', '/api/valley/([a-z]+)', async (req, res, m) => {
+  await financePerson(req);
+  const p = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
+  await valleyRoute(res, async () => json(res, await (await pages()).page(m[1], p)), PAGE_FAIL);
+});
+
+// Admin: which ledger accounts are cash, AR, revenue, COGS… (drives the statements, cash and margin pages).
+on('GET', '/api/admin/valley/accounts', async (req, res) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  await valleyRoute(res, async () => {
+    const { ready } = await import('./finance/queries.js');
+    const ledger = await import('./finance/ledger.js');
+    await ready();
+    json(res, { categories: ledger.CATEGORIES, accounts: await ledger.accountList() });
+  }, PAGE_FAIL);
+});
+
+on('PUT', '/api/admin/valley/accounts/(\\d+)', async (req, res, m) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  const b = await readJson(req);
+  await valleyRoute(res, async () => {
+    const { ready } = await import('./finance/queries.js');
+    const ledger = await import('./finance/ledger.js');
+    await ready();
+    await ledger.setCategory(idOf(m), b.category === undefined ? null : String(b.category), user.username);
+    json(res, { ok: true });
+  }, PAGE_FAIL);
+});
+
+// ------------------------------------------------------------------ "My dashboard" (Steve's page; any person can open theirs)
+on('GET', '/api/my', async (req, res) => {
+  const acct = await requireSession(req);
+  requirePerson(acct.user);
+  const keyNames = acct.user.settings?.key_accounts || [];
+  const [glance, accounts] = await Promise.all([data.glance(acct), data.keyAccounts(acct)]);
+  const cards = [];
+  for (const name of keyNames) {
+    const a = accounts.find((x) => x.name === name) || { name };
+    cards.push({ ...a, mentions: (await data.search(acct, name, { limit: 3 })).map(({ id, title, source, at, snippet, type }) => ({ id, type, title, source, at, snippet })) });
+  }
+  const out = { user: { name: acct.user.name }, glance, key_accounts: cards, finance: hasFinance(acct.user) };
+  if (out.finance) {
+    try {
+      out.valley = await (await pages()).valleySummary({ keyAccounts: keyNames });
+    } catch (e) {
+      if (!(e instanceof HttpError)) console.error('my dashboard valley error:', safeError(e));
+      out.valley_error = e instanceof HttpError ? e.message : PAGE_FAIL;
+    }
+  }
+  json(res, out);
+});
 
 // ------------------------------------------------------------------ MCP + OAuth
 for (const m of ['GET', 'POST', 'DELETE']) on(m, '/mcp', handleMcp);
@@ -362,7 +493,7 @@ export async function handle(req, res) {
     if (req.method === 'OPTIONS') return send(res, 204, '');
   }
   try {
-    if (path !== '/api/health') {
+    if (path !== '/api/health' && !path.startsWith('/api/cron/')) {
       if (process.env.VERCEL && !process.env.GITHUB_TOKEN) throw new HttpError(503, 'Setup needed: add GITHUB_TOKEN in Vercel (Settings → Environment Variables), then redeploy.');
       await bootstrap();
     }

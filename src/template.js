@@ -47,4 +47,6 @@ export const DEFAULT_TEMPLATE = {
   ],
 };
 
-export const STEVEN_ACCOUNTS = ["Nathan's", 'Smithfield', 'Monogram', 'Fillo Factory', 'Valley'];
+// Steve's key customer accounts. (Valley Food Storage is the sister company, not a customer; its numbers are in the
+// Valley data tools.)
+export const STEVEN_ACCOUNTS = ["Nathan's", 'Smithfield', 'Monogram', 'Fillo Factory'];

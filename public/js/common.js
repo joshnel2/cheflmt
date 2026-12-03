@@ -127,6 +127,8 @@ export function topbar(active) {
     <a class="brand" href="/"><span class="brand-mark">LMT</span><span class="brand-text"><strong>Dashboard</strong><small>${esc(me.org.name)}</small></span></a>
     <nav>
       <a href="/" class="${active === 'home' ? 'on' : ''}">Dashboard</a>
+      ${me.user.kind === 'agent' ? '' : `<a href="/my" class="${active === 'my' ? 'on' : ''}">My dashboard</a>`}
+      ${me.user.finance && me.user.kind !== 'agent' ? `<a href="/valley" class="${active === 'valley' ? 'on' : ''}">Valley</a>` : ''}
       <a href="/settings" class="${active === 'settings' ? 'on' : ''}">Settings</a>
       ${admin}
     </nav>
