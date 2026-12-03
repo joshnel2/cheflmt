@@ -87,7 +87,7 @@ export function normalizeUsername(v) {
 }
 
 export function validatePassword(pw) {
-  if (typeof pw !== 'string' || pw.length < 12) throw new HttpError(400, 'Password must be at least 12 characters.');
+  if (typeof pw !== 'string' || pw.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
 }
 
 export function validTimezone(tz) {
