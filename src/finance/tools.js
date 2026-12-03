@@ -1,6 +1,8 @@
 // Valley Food Storage MCP tools: read-only, and only listed for / callable by accounts with finance access
 // (admins, people granted "finance", and the read-only agent accounts). Gating happens in src/tools.js and src/mcp.js.
 import * as q from './queries.js';
+import * as an from './analysis.js';
+import { exceptions } from './exceptions.js';
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const date = (d) => ({ type: 'string', description: `${d} (YYYY-MM-DD). Defaults to the last five months through today.` });
@@ -80,5 +82,35 @@ export const FINANCE_TOOLS = [
     description: `${V} general ledger: posted debits and credits by account (or by account and month), with totals by category (revenue, expense, AR, AP, inventory). Filter by account code prefix.`,
     input_schema: obj({ from: date('Start date'), to: date('End date'), group_by: { type: 'string', enum: ['account', 'month'] }, account_code: { type: 'string', description: 'Account code starts with…' } }),
     run: (u, a) => q.ledger(a),
+  },
+  {
+    name: 'valley_margin',
+    description: `Gross margin and COGS for ${V} by month (ledger basis when COGS accounts exist, otherwise an estimate from shipment cost), plus the products and customers with the most revenue and the thinnest margins.`,
+    input_schema: obj({ from: date('Start date'), to: date('End date'), limit: int('Rows per list (default 15).') }),
+    run: (u, a) => an.margin(a),
+  },
+  {
+    name: 'valley_cash_forecast',
+    description: `Cash for ${V}: today's bank balances, weekly cash in/out for the last 13 weeks, month-end cash, and a 13-week forecast from open receivables, payables, sales and purchase orders (assumptions listed). Pass other_weekly to override the weekly payroll/rent/other spending estimate.`,
+    input_schema: obj({ from: date('Start date for the month-end history'), to: date('End date'), other_weekly: { type: 'number', description: 'Weekly spending with no bill in Fulfil (default: average weekly operating expense of the last 8 weeks).' } }),
+    run: (u, a) => an.cash(a),
+  },
+  {
+    name: 'valley_budget',
+    description: `Budget vs actual for ${V} from budgets entered in Fulfil: budget to date (prorated), actual, and variance by category and account.`,
+    input_schema: obj({ as_of: { type: 'string', description: 'YYYY-MM-DD (default today).' } }),
+    run: (u, a) => an.budget(a),
+  },
+  {
+    name: 'valley_statements',
+    description: `${V} income statement by month (revenue, COGS, gross profit, operating expenses, net income), today's balance sheet by category, and checks that receivables, payables and inventory agree with the ledger.`,
+    input_schema: obj({ from: date('Start date'), to: date('End date') }),
+    run: (u, a) => an.statements(a),
+  },
+  {
+    name: 'valley_needs_attention',
+    description: `What needs attention at ${V} right now: overdue customers, bills due beyond cash, shipped-not-invoiced orders, late supplier shipments, margin drops, budget overruns, slow stock, a negative cash forecast, stale data.`,
+    input_schema: obj({ limit: int('Max items (default 12).') }),
+    run: async (u, a) => { await q.ready(); return { ...(await q.meta()), ...(await exceptions({ limit: q.lim(a.limit, 12, 50) })) }; },
   },
 ].map((t) => ({ ...t, readOnly: true, finance: true }));

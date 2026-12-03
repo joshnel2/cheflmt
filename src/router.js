@@ -15,7 +15,7 @@ import { PERSONAL_SOURCES, CATALOG } from './catalog.js';
 import { handleMcp } from './mcp.js';
 import * as oauth from './oauth.js';
 import { routines } from './routines.js';
-import { requireFinance, requirePerson } from './finance/access.js';
+import { requireFinance, requirePerson, hasFinance } from './finance/access.js';
 import { safeError, financeKey } from './finance/secure.js';
 import { safeEqual } from './crypto.js';
 
@@ -354,14 +354,16 @@ on('POST', '/api/agent/briefs', async (req, res) => json(res, await agentBrief(a
 const valley = () => import('./finance/sync.js');
 
 // Errors from the sync can quote data; only sanitized text leaves these routes.
-async function valleyRoute(res, fn) {
+async function valleyRoute(res, fn, failure = 'The Valley sync hit an error; see Admin → Valley sync.') {
   try {
     return await fn();
   } catch (e) {
     if (e instanceof HttpError) throw e;
+    if (e.status === 400 || e.status === 404) throw new HttpError(e.status, e.message);
+    // Only the scrubbed message is logged: no figures, names or connection strings.
     console.error('valley route error:', safeError(e));
     if (e.code === 'NO_DATABASE' || e.code === 'FINANCE_KEY' || e.code === 'NO_FULFIL_KEY' || e.code === 'NO_FULFIL_SUBDOMAIN') throw new HttpError(503, e.message);
-    throw new HttpError(500, 'The Valley sync hit an error; see Admin → Valley sync.');
+    throw new HttpError(500, failure);
   }
 }
 
@@ -395,6 +397,72 @@ on('POST', '/api/admin/valley/sync', async (req, res) => {
     const r = await (await valley()).runSync({ deadline: Date.now() + 250e3 });
     json(res, { ok: r.ok, skipped: r.skipped || undefined, run: r.run, failed: r.failed });
   });
+});
+
+// ------------------------------------------------------------------ Valley dashboard pages (finance permission only)
+// Agent accounts are read-only MCP logins: they get the Valley tools, not the web pages.
+const pages = () => import('./finance/pages.js');
+const PAGE_FAIL = 'Valley figures could not be loaded right now. Try again in a minute.';
+
+async function financePerson(req) {
+  const acct = await requireSession(req);
+  requirePerson(acct.user);
+  requireFinance(acct.user);
+  return acct;
+}
+
+on('GET', '/api/valley/([a-z]+)', async (req, res, m) => {
+  await financePerson(req);
+  const p = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
+  await valleyRoute(res, async () => json(res, await (await pages()).page(m[1], p)), PAGE_FAIL);
+});
+
+// Admin: which ledger accounts are cash, AR, revenue, COGS… (drives the statements, cash and margin pages).
+on('GET', '/api/admin/valley/accounts', async (req, res) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  await valleyRoute(res, async () => {
+    const { ready } = await import('./finance/queries.js');
+    const ledger = await import('./finance/ledger.js');
+    await ready();
+    json(res, { categories: ledger.CATEGORIES, accounts: await ledger.accountList() });
+  }, PAGE_FAIL);
+});
+
+on('PUT', '/api/admin/valley/accounts/(\\d+)', async (req, res, m) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  const b = await readJson(req);
+  await valleyRoute(res, async () => {
+    const { ready } = await import('./finance/queries.js');
+    const ledger = await import('./finance/ledger.js');
+    await ready();
+    await ledger.setCategory(idOf(m), b.category === undefined ? null : String(b.category), user.username);
+    json(res, { ok: true });
+  }, PAGE_FAIL);
+});
+
+// ------------------------------------------------------------------ "My dashboard" (Steve's page; any person can open theirs)
+on('GET', '/api/my', async (req, res) => {
+  const acct = await requireSession(req);
+  requirePerson(acct.user);
+  const keyNames = acct.user.settings?.key_accounts || [];
+  const [glance, accounts] = await Promise.all([data.glance(acct), data.keyAccounts(acct)]);
+  const cards = [];
+  for (const name of keyNames) {
+    const a = accounts.find((x) => x.name === name) || { name };
+    cards.push({ ...a, mentions: (await data.search(acct, name, { limit: 3 })).map(({ id, title, source, at, snippet, type }) => ({ id, type, title, source, at, snippet })) });
+  }
+  const out = { user: { name: acct.user.name }, glance, key_accounts: cards, finance: hasFinance(acct.user) };
+  if (out.finance) {
+    try {
+      out.valley = await (await pages()).valleySummary({ keyAccounts: keyNames });
+    } catch (e) {
+      if (!(e instanceof HttpError)) console.error('my dashboard valley error:', safeError(e));
+      out.valley_error = e instanceof HttpError ? e.message : PAGE_FAIL;
+    }
+  }
+  json(res, out);
 });
 
 // ------------------------------------------------------------------ MCP + OAuth

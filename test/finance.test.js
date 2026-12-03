@@ -91,6 +91,10 @@ function seed(f) {
   f.put('account.account', { id: 200, code: '1100', name: 'Accounts Receivable', kind: 'receivable', active: true, debit: '600', credit: '0', balance: '600' });
   f.put('account.account', { id: 201, code: '4000', name: 'Sales', kind: 'revenue', active: true, debit: '0', credit: '600', balance: '-600' });
   f.put('account.account', { id: 202, code: '2000', name: 'Accounts Payable', kind: 'payable', active: true, debit: '0', credit: '300', balance: '-300' });
+  f.put('account.account', { id: 203, code: '1010', name: 'Operating Checking', kind: 'other', active: true, debit: '1000', credit: '0', balance: '1000' });
+  f.put('account.account', { id: 204, code: '3000', name: 'Owner Contributions', kind: 'other', active: true, debit: '0', credit: '1000', balance: '-1000' });
+  f.put('account.account', { id: 205, code: '5000', name: 'Cost of Goods Sold', kind: 'expense', active: true, debit: '200', credit: '0', balance: '200' });
+  f.put('account.account', { id: 206, code: '1200', name: 'Inventory', kind: 'stock', active: true, debit: '0', credit: '200', balance: '-200' });
   f.put('account.journal', { id: 1, name: 'Revenue', code: 'REV', type: 'revenue' });
   f.put('account.fiscalyear', { id: 1, name: '2026', start_date: '2026-01-01', end_date: '2026-12-31', state: 'open' });
 
@@ -120,6 +124,12 @@ function seed(f) {
   f.put('account.move', { id: 9000, number: 'M9000', date: ago(100), journal: 1, state: 'posted' });
   f.put('account.move.line', { id: 1, move: 9000, account: 200, party: 10, debit: '600', credit: '0', description: 'Smithfield invoice' });
   f.put('account.move.line', { id: 2, move: 9000, account: 201, party: 10, debit: '0', credit: '600' });
+  f.put('account.move', { id: 9001, number: 'M9001', date: ago(100), journal: 1, state: 'posted' });
+  f.put('account.move.line', { id: 3, move: 9001, account: 205, debit: '200', credit: '0' });
+  f.put('account.move.line', { id: 4, move: 9001, account: 206, debit: '0', credit: '200' });
+  f.put('account.move', { id: 9002, number: 'M9002', date: ago(140), journal: 1, state: 'posted' });
+  f.put('account.move.line', { id: 5, move: 9002, account: 203, debit: '1000', credit: '0' });
+  f.put('account.move.line', { id: 6, move: 9002, account: 204, debit: '0', credit: '1000' });
   f.stock.set('5:100', 10);
 }
 
@@ -199,7 +209,7 @@ test('backfill pulls the window plus open documents, skips missing models and fi
   assert.deepEqual(sales, [901, 1000, 1001], 'old closed order excluded; old open order included');
   assert.deepEqual((await db.query('SELECT id FROM valley.sale_line ORDER BY id')).rows.map((x) => x.id), [2, 3, 4]);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.party')).rows[0].n, 5, 'inactive parties too');
-  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.move_line')).rows[0].n, 2);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.move_line')).rows[0].n, 6);
 });
 
 test('sensitive columns are encrypted at rest', { skip }, async () => {
@@ -334,6 +344,115 @@ test('access: agent accounts see only Valley tools; people need the finance perm
   const st = await A.req('GET', '/api/admin/valley/sync');
   assert.equal(st.status, 200);
   assert.ok(!JSON.stringify(st.data).includes('Smithfield'));
+});
+
+test('analysis: margin, cash forecast, statements, exceptions', { skip }, async () => {
+  const an = await import('../src/finance/analysis.js');
+  const m = await an.margin({ from: FROM, to: today });
+  assert.equal(m.basis, 'ledger', 'COGS accounts exist, so the ledger is used');
+  assert.equal(m.totals.ledger.revenue, 600);
+  assert.equal(m.totals.ledger.cogs, 200);
+  assert.equal(m.totals.estimate.revenue, 550, 'credit note subtracted');
+  assert.equal(m.totals.estimate.cogs, 180, 'shipment cost 20 x 10, less the credited unit at product cost');
+  assert.equal(m.top_products[0].sku, 'VFS-72HR');
+
+  const f = await an.forecast({});
+  assert.equal(f.starting_cash, 1000, 'cash account picked from its name');
+  assert.equal(f.weeks.length, 13);
+  assert.equal(f.weeks[0].includes_overdue_receivables, 600);
+  assert.equal(f.other_weekly, 0);
+  assert.equal(f.weeks.at(-1).closing, 1000 + 600 + 170 - 300 - 300, 'AR + open orders in, AP + open POs out');
+  assert.equal(f.weeks_below_zero, 0);
+  assert.equal((await an.forecast({ other_weekly: 200 })).weeks_below_zero > 0, true, 'an override flows through');
+
+  const st = await an.statements({ from: FROM, to: today });
+  assert.equal(st.income_statement.total.revenue, 600);
+  assert.equal(st.income_statement.total.gross_profit, 400);
+  assert.equal(st.balance_sheet.cash, 1000);
+  const arCheck = st.reconciliation.find((x) => x.check.startsWith('Receivables'));
+  assert.equal(arCheck.ok, true, JSON.stringify(arCheck));
+
+  const b = await an.budget({});
+  assert.equal(b.available, false, 'this instance has no budget module');
+
+  const { exceptions, THRESHOLDS } = await import('../src/finance/exceptions.js');
+  const keep = { ...THRESHOLDS };
+  Object.assign(THRESHOLDS, { ar_customer_over_60: 100, ar_over_90_total: 100 });
+  try {
+    const ex = await exceptions({});
+    const titles = ex.items.map((x) => x.title).join(' | ');
+    assert.match(titles, /1 customer more than 60 days past due/);
+    assert.match(titles, /\$600 of receivables over 90 days past due/);
+    assert.match(titles, /1 supplier shipment more than 7 days late/);
+    assert.match(titles, /order.* open more than 14 days without shipping/);
+    assert.equal(ex.items[0].severity, 'critical', 'most severe first');
+    assert.ok(ex.items.every((x) => x.link.startsWith('/')));
+  } finally {
+    Object.assign(THRESHOLDS, keep);
+  }
+});
+
+test('Valley pages and My dashboard: finance people only, agents use MCP', { skip }, async () => {
+  const A = new Client();
+  await A.login('boss');
+  for (const section of ['overview', 'receivables', 'sales', 'margin', 'payables', 'cash', 'inventory', 'purchasing', 'budget', 'ledger']) {
+    const r = await A.req('GET', `/api/valley/${section}?from=${FROM}&to=${today}`);
+    assert.equal(r.status, 200, `${section}: ${JSON.stringify(r.data).slice(0, 300)}`);
+    assert.equal(r.data.section, section);
+    assert.equal(r.data.from, FROM);
+  }
+  const ov = (await A.req('GET', '/api/valley/overview')).data;
+  assert.equal(ov.cash_today, 1000);
+  assert.ok(ov.monthly_sales.length >= 2 && ov.balances.length >= 2);
+  assert.ok(Array.isArray(ov.exceptions.items));
+  assert.equal((await A.req('GET', '/api/valley/nope')).status, 404);
+  assert.equal((await A.req('GET', '/api/valley/sales?from=2026-13-99')).status, 400);
+  assert.equal((await A.req('GET', '/api/valley/cash?other_weekly=-5')).status, 400);
+
+  const P = new Client();
+  await P.login('plain');
+  assert.equal((await P.req('GET', '/api/valley/overview')).status, 403);
+  assert.equal((await new Client().req('GET', '/api/valley/overview')).status, 401);
+  const V = new Client();
+  await V.login('valley-agent');
+  assert.equal((await V.req('GET', '/api/valley/overview')).status, 403, 'agent accounts get the MCP tools, not the pages');
+  assert.equal((await V.req('GET', '/api/my')).status, 403);
+
+  // Steve-style account: finance permission and key accounts; Valley figures appear only for a matching customer.
+  await accounts.createUser({ username: 'stevelike', name: 'Steve Like', password: PW, finance: true });
+  await accounts.updateProfile('stevelike', (c) => ({ ...c, settings: { ...c.settings, key_accounts: ["Nathan's", 'Smithfield', 'Monogram', 'Fillo Factory'] } }));
+  const S = new Client();
+  await S.login('stevelike');
+  const my = (await S.req('GET', '/api/my')).data;
+  assert.deepEqual(my.key_accounts.map((x) => x.name), ["Nathan's", 'Smithfield', 'Monogram', 'Fillo Factory']);
+  assert.equal(my.finance, true);
+  assert.equal(my.valley.headline.cash_today, 1000);
+  assert.equal(my.valley.key_account_matches.Smithfield.valley_name, 'Smithfield Provisions');
+  assert.equal(my.valley.key_account_matches["Nathan's"], undefined);
+  assert.equal(my.valley.cash_outlook.weeks.length, 13);
+  const pm = (await P.req('GET', '/api/my')).data;
+  assert.equal(pm.finance, false);
+  assert.equal(pm.valley, undefined, 'no Valley figures without the permission');
+
+  // Account mapping: admin only; the mapping changes the statements.
+  assert.equal((await S.req('GET', '/api/admin/valley/accounts')).status, 403);
+  const accts = (await A.req('GET', '/api/admin/valley/accounts')).data.accounts;
+  const owner = accts.find((x) => x.code === '3000');
+  assert.equal(owner.category, 'equity');
+  assert.equal(owner.guessed, true);
+  assert.equal((await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'bogus' } })).status, 400);
+  assert.equal((await A.req('PUT', '/api/admin/valley/accounts/999999', { body: { category: 'cash' } })).status, 404);
+  assert.equal((await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'cash' } })).status, 200);
+  assert.equal((await A.req('GET', '/api/valley/overview')).data.cash_today, 0, 'checking + contributions now net to zero');
+  await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'auto' } });
+  assert.equal((await A.req('GET', '/api/admin/valley/accounts')).data.accounts.find((x) => x.code === '3000').guessed, true);
+
+  // The new MCP tools answer for a finance account.
+  const tok = (await V.req('POST', '/api/mcp-tokens', { body: { name: 'Valley Agent 2' } })).data.token;
+  for (const name of ['valley_margin', 'valley_cash_forecast', 'valley_budget', 'valley_statements', 'valley_needs_attention']) {
+    const r = await callTool(tok, name, {});
+    assert.equal(r.error, null, `${name}: ${r.error}`);
+  }
 });
 
 test('cron endpoints need the secret and return no figures', { skip }, async () => {

@@ -5,30 +5,31 @@ import { HttpError } from '../http.js';
 import { query, migrate, financeConfigured } from './db.js';
 import { open } from './secure.js';
 import { backfillFrom, todayET } from './sync.js';
+import { accountCategories } from './ledger.js';
 
 const COMPANY = 'Valley Food Storage';
-const BOOKED_SALE = ['confirmed', 'processing', 'done'];
-const OPEN_SALE = ['confirmed', 'processing'];
-const POSTED_INVOICE = ['posted', 'paid'];
-const CLOSED_INVOICE = ['draft', 'paid', 'cancel', 'cancelled'];
-const OPEN_PO = ['confirmed', 'processing'];
+export const BOOKED_SALE = ['confirmed', 'processing', 'done'];
+export const OPEN_SALE = ['confirmed', 'processing'];
+export const POSTED_INVOICE = ['posted', 'paid'];
+export const CLOSED_INVOICE = ['draft', 'paid', 'cancel', 'cancelled'];
+export const OPEN_PO = ['confirmed', 'processing'];
 
-const money = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100);
-const qty = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 1000) / 1000);
-const lim = (n, d = 15, max = 100) => Math.max(1, Math.min(max, parseInt(n, 10) || d));
+export const money = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100);
+export const qty = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 1000) / 1000);
+export const lim = (n, d = 15, max = 100) => Math.max(1, Math.min(max, parseInt(n, 10) || d));
 const ymd = /^\d{4}-\d{2}-\d{2}$/;
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400e3).toISOString().slice(0, 10);
 const monthStart = (d) => `${d.slice(0, 7)}-01`;
 const monthsBack = (d, n) => { const t = new Date(Date.parse(`${monthStart(d)}T00:00:00Z`)); t.setUTCMonth(t.getUTCMonth() - n); return t.toISOString().slice(0, 10); };
 const monthEnd = (d) => { const t = new Date(Date.parse(`${monthStart(d)}T00:00:00Z`)); t.setUTCMonth(t.getUTCMonth() + 1); return addDays(t.toISOString().slice(0, 10), -1); };
 
-async function ready() {
+export async function ready() {
   if (!financeConfigured()) throw new HttpError(503, 'Valley data is not connected yet.');
   await migrate();
 }
 
 // Defaults: the last five months through today, never before the start of the synced history.
-function range(args = {}) {
+export function range(args = {}) {
   const today = todayET();
   const from = args.from || [monthsBack(today, 4), backfillFrom()].sort().at(-1);
   const to = args.to || today;
@@ -37,7 +38,7 @@ function range(args = {}) {
   return { from, to };
 }
 
-async function meta() {
+export async function meta() {
   const r = await query(`SELECT max(last_success_at) AS synced_at, bool_and(phase <> 'backfill') AS backfill_done
     FROM valley.sync_state WHERE model IN ('sale','sale_line','invoice','invoice_line','purchase','party','product')`);
   const row = r.rows[0] || {};
@@ -61,7 +62,7 @@ export async function partyNames(ids) {
   return m;
 }
 
-const nameOf = (names, id) => (id === null || id === undefined ? null : names.get(Number(id)) || `Party #${id}`);
+export const nameOf = (names, id) => (id === null || id === undefined ? null : names.get(Number(id)) || `Party #${id}`);
 
 // ---------------------------------------------------------------- data status
 export async function dataStatus() {
@@ -368,7 +369,6 @@ export async function customer({ customer_id, from, to } = {}) {
 }
 
 // ---------------------------------------------------------------- ledger
-const KIND_CATEGORY = { revenue: 'revenue', expense: 'expense', receivable: 'ar', payable: 'ap', stock: 'inventory' };
 
 export async function ledger({ from, to, group_by = 'account', account_code } = {}) {
   await ready();
@@ -379,28 +379,25 @@ export async function ledger({ from, to, group_by = 'account', account_code } = 
   if (account_code) { params.push(`${String(account_code).replace(/[%_]/g, '').slice(0, 20)}%`); where += ` AND a.code LIKE $${params.length}`; }
   const monthCol = group_by === 'month' ? `to_char(date_trunc('month', coalesce(ml.date, m.date)),'YYYY-MM')` : 'NULL';
   const rows = await query(`
-    SELECT ${monthCol} AS month, a.id, a.code, a.name, a.kind, gm.category,
-      t.revenue AS t_rev, t.expense AS t_exp, t.receivable AS t_rec, t.payable AS t_pay, t.stock AS t_stock,
+    SELECT ${monthCol} AS month, a.id, a.code, a.name,
       coalesce(sum(ml.debit),0) AS debit, coalesce(sum(ml.credit),0) AS credit
     FROM valley.move_line ml
       LEFT JOIN valley.move m ON m.id = ml.move_id
       LEFT JOIN valley.account a ON a.id = ml.account_id
-      LEFT JOIN valley.account_type t ON t.id = a.type_id
-      LEFT JOIN valley.gl_account_map gm ON gm.account_id = a.id
     WHERE ${where}
-    GROUP BY 1,2,3,4,5,6,7,8,9,10,11 ORDER BY 1 NULLS FIRST, 3 LIMIT 500`, params);
-  const category = (x) => x.category || KIND_CATEGORY[x.kind] || (x.t_rev ? 'revenue' : x.t_exp ? 'expense' : x.t_rec ? 'ar' : x.t_pay ? 'ap' : x.t_stock ? 'inventory' : null);
+    GROUP BY 1,2,3,4 ORDER BY 1 NULLS FIRST, 3 LIMIT 500`, params);
+  const cats = await accountCategories();
   const totals = {};
   const list = rows.rows.map((x) => {
-    const cat = category(x);
+    const cat = cats.get(x.id)?.category || null;
     const net = Number(x.debit) - Number(x.credit);
     if (cat) totals[cat] = (totals[cat] || 0) + net;
-    return { ...(group_by === 'month' ? { month: x.month } : {}), account_id: x.id, code: x.code, account: x.name, category: cat, debit: money(x.debit), credit: money(x.credit), net_debit: money(net) };
+    return { ...(group_by === 'month' ? { month: x.month } : {}), account_id: x.id, code: x.code, account: x.name, category: cat, category_guessed: !!cats.get(x.id)?.guessed, debit: money(x.debit), credit: money(x.credit), net_debit: money(net) };
   });
   return {
     ...(await meta()), from: r.from, to: r.to, group_by,
     totals_by_category: Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, money(v)])),
     rows: list,
-    basis: 'Posted journal items. net_debit = debit - credit (revenue shows as negative). Categories come from the account type until accounts are mapped in Admin.',
+    basis: 'Posted journal items. net_debit = debit - credit (revenue shows as negative). Categories come from Admin → Valley accounts; unmapped accounts are guessed from their type, name and number (category_guessed).',
   };
 }
