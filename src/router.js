@@ -374,6 +374,8 @@ on('GET', '/api/cron/(fulfil-sync|fulfil-nightly|fulfil-weekly)', async (req, re
   if (secret.length < 16) throw new HttpError(503, 'CRON_SECRET is not set.');
   if (!safeEqual(String(req.headers.authorization || ''), `Bearer ${secret}`)) throw new HttpError(401, 'Unauthorized.');
   await valleyRoute(res, async () => {
+    // The schema first (needs only DATABASE_URL), so it exists even before the Fulfil and encryption keys are set.
+    await (await import('./finance/db.js')).migrate();
     financeKey();
     const mod = await valley();
     const r = await mod[CRON_JOBS[m[1]]]({ deadline: Date.now() + 250e3 });

@@ -11,6 +11,7 @@
     "dev": "node server.js",
     "demo-agent": "node scripts/demo-agent.js",
     "test": "node --test test/*.test.js",
+    "vercel-build": "node scripts/migrate-on-deploy.js",
     "db:migrate": "node scripts/fulfil.js migrate",
     "fulfil:probe": "node scripts/fulfil.js probe --counts",
     "fulfil:backfill": "node scripts/fulfil.js backfill",

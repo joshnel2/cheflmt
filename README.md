@@ -70,7 +70,7 @@ With the same variables in a local `.env` (never committed): `npm run db:migrate
    - **Permissions:** Repository permissions → **Contents: Read and write**
 3. In Vercel: **Settings → Environment Variables →** add `GITHUB_TOKEN` with that token, then **Deployments → Redeploy**.
 4. Open `https://<your-site>/api/health`. It should say `"ok": true`. Then sign in.
-5. For Valley data: add the **Neon** integration (Vercel → Storage / Marketplace → Neon → connect it to this project; it sets `DATABASE_URL`), then add `FINANCE_ENCRYPTION_KEY`, `FULFIL_SUBDOMAIN`, `FULFIL_API_KEY` and `CRON_SECRET` (see `.env.example`) and redeploy. The schema is created on the first run.
+5. For Valley data: add the **Neon** integration (Vercel → Storage / Marketplace → Neon → connect it to this project; it sets `DATABASE_URL`), then add `FINANCE_ENCRYPTION_KEY`, `FULFIL_SUBDOMAIN`, `FULFIL_API_KEY` and `CRON_SECRET` (see `.env.example`) and redeploy. The `valley` schema is created or upgraded on every deploy by the build step (`vercel-build` → `scripts/migrate-on-deploy.js`; the build log shows "Valley schema: up to date"). If a Build Command override is set in Vercel → Settings → Build and Deployment, clear it so this step runs; the cron sync and the first Valley page load also create the schema.
 
 Pushes to the `data` branch don't trigger deployments (`vercel.json`).
 
