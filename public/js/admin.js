@@ -73,3 +73,42 @@ $('#add-user').addEventListener('submit', async (e) => {
 });
 load();
 loadValley();
+
+// ---------------------------------------------------------------- Valley account categories
+const CAT_LABEL = { cash: 'Cash / bank', ar: 'Receivables', inventory: 'Inventory', asset: 'Other asset', ap: 'Payables', liability: 'Other liability', equity: 'Equity',
+  revenue: 'Revenue', contra_revenue: 'Returns & discounts', cogs: 'COGS', opex: 'Operating expense', other_income: 'Other income', other_expense: 'Other expense', ignore: 'Ignore (headers)' };
+let valleyAccounts = [];
+let valleyCats = [];
+function drawAccounts() {
+  const q = ($('#acct-filter').value || '').toLowerCase();
+  const rows = valleyAccounts.filter((a) => !q || `${a.code} ${a.name}`.toLowerCase().includes(q)).slice(0, 300);
+  $('#valley-accounts').innerHTML = `<thead><tr><th>Code</th><th>Account</th><th>Fulfil kind</th><th>Category</th></tr></thead><tbody>
+    ${rows.map((a) => `<tr><td>${esc(a.code || '')}</td><td>${esc(a.name || '')}</td><td class="muted small">${esc(a.kind || '')}</td>
+      <td><select data-acct="${a.id}" aria-label="Category for ${esc(a.code || '')} ${esc(a.name || '')}">
+        <option value="auto">Automatic${a.guessed ? ` (guessed: ${esc(CAT_LABEL[a.category] || a.category)})` : ''}</option>
+        ${valleyCats.map((c) => `<option value="${c}" ${!a.guessed && a.category === c ? 'selected' : ''}>${esc(CAT_LABEL[c] || c)}</option>`).join('')}
+      </select></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No accounts synced yet.</td></tr>'}</tbody>`;
+}
+async function loadAccounts() {
+  try {
+    const r = await api('/api/admin/valley/accounts');
+    valleyAccounts = r.accounts;
+    valleyCats = r.categories;
+    const guessed = valleyAccounts.filter((a) => a.guessed && a.category !== 'ignore').length;
+    $('#acct-note').textContent = `${valleyAccounts.length} accounts · ${guessed} guessed`;
+    drawAccounts();
+  } catch (ex) {
+    $('#acct-note').textContent = ex.message;
+  }
+}
+$('#acct-filter').addEventListener('input', drawAccounts);
+$('#valley-accounts').addEventListener('change', async (e) => {
+  const s = e.target.closest('[data-acct]');
+  if (!s) return;
+  try {
+    await api(`/api/admin/valley/accounts/${s.dataset.acct}`, { method: 'PUT', body: { category: s.value } });
+    toast('Saved');
+    loadAccounts();
+  } catch (ex) { toast(ex.message, 'err'); }
+});
+loadAccounts();

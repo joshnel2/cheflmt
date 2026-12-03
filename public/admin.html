@@ -45,6 +45,13 @@
     </section>
 
     <section class="panel">
+      <h2>Valley accounts</h2>
+      <p class="muted">What each Fulfil ledger account is. This drives cash, COGS and margin, the statements and the forecast. Accounts nobody has set are guessed from their type, name and number (marked "guessed"); choose "Automatic" to go back to the guess.</p>
+      <div class="row gap"><input type="search" id="acct-filter" placeholder="Filter by code or name" class="w70"><span class="muted small" id="acct-note"></span></div>
+      <div class="table-wrap"><table class="data" id="valley-accounts"></table></div>
+    </section>
+
+    <section class="panel">
       <h2>Connector health</h2>
       <table class="data" id="connectors"></table>
     </section>

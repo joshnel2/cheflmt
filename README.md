@@ -37,10 +37,16 @@ The server syncs Valley's Fulfil data into a Postgres schema called `valley` (`s
 **Privacy**
 - Credentials live only in Vercel environment variables. The database connection always uses verified TLS (plaintext is allowed only to localhost).
 - Customer and supplier names, customer PO references, line descriptions, journal memos and budget payloads are encrypted (AES-256-GCM, `FINANCE_ENCRYPTION_KEY`) before they reach the database. Amounts, dates and ids are stored in the clear so they can be totalled.
-- Every Valley route and MCP tool requires a signed-in account with Valley access: admins, people granted it (**Admin → Valley data → Grant**; Steven has it), or a read-only agent account. Cron routes need `CRON_SECRET` and return no figures.
-- Nothing from Fulfil is written to the repo or printed in logs; stored and logged errors are stripped of quoted values.
+- Every Valley route and MCP tool requires a signed-in account with Valley access: admins, people granted it (**Admin → Valley data → Grant**; Steven has it), or a read-only agent account. Agent accounts get the MCP tools only, not the web pages. Cron routes need `CRON_SECRET` and return no figures.
+- Nothing from Fulfil is written to the repo or printed in logs; stored and logged errors are stripped of quoted values. Page responses are `Cache-Control: no-store`.
 
-**MCP tools** (read-only): `valley_overview`, `valley_sales`, `valley_open_orders`, `valley_receivables`, `valley_payables`, `valley_purchasing`, `valley_inventory`, `valley_customers`, `valley_customer`, `valley_ledger`, `valley_data_status`.
+**Pages** (`/valley`, top bar → **Valley**): Overview, Receivables, Sales, Margin & COGS, Payables, Cash & 13-week forecast, Inventory, Purchasing, Budget vs actual, Ledger (income statement, balance sheet, reconciliation checks). One period filter (this month, 3 or 5 months, all history, custom); every chart has a hover tooltip and a **Table** view. Data comes from `GET /api/valley/:section` (`src/finance/pages.js`).
+
+**My dashboard** (`/my`): headline numbers (meetings, priority mail, reminders, approvals, plus Valley revenue, cash, receivables and bills due for finance users), a card per key account (Steven: Nathan's, Smithfield, Monogram, Fillo Factory) with the latest account note and recent mentions, "Needs <name>" (the Valley exceptions in `src/finance/exceptions.js`, thresholds at the top of that file), the 13-week cash outlook and Valley's last five months. Key-account financials are in QuickBooks (Chef LMT), so a card shows Valley figures only when a Valley customer's name matches.
+
+**Account categories:** the statements, cash, COGS and forecast need to know which ledger accounts are cash, AR, revenue, COGS and so on. Until someone sets them in **Admin → Valley accounts**, each account is guessed from its Fulfil kind/type, name and number, and the pages say so.
+
+**MCP tools** (read-only): `valley_overview`, `valley_sales`, `valley_open_orders`, `valley_receivables`, `valley_payables`, `valley_purchasing`, `valley_inventory`, `valley_customers`, `valley_customer`, `valley_ledger`, `valley_margin`, `valley_cash_forecast`, `valley_budget`, `valley_statements`, `valley_needs_attention`, `valley_data_status`.
 
 ### Read-only agents (Fred, Valley Agent)
 

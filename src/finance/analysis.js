@@ -225,7 +225,7 @@ export async function cash({ from, to, other_weekly } = {}) {
       return { week_start: w, cash_in: money(x?.cash_in || 0), cash_out: money(x?.cash_out || 0), net: money(Number(x?.cash_in || 0) - Number(x?.cash_out || 0)) };
     }),
     forecast: fc,
-    note: now.accounts.some((a) => a.guessed) ? 'Cash accounts were picked from account names; an admin can correct them in Admin → Valley accounts.' : undefined,
+    accounts_note: now.accounts.some((a) => a.guessed) ? 'Cash accounts were picked from account names; an admin can correct them in Admin → Valley accounts.' : undefined,
   };
 }
 
