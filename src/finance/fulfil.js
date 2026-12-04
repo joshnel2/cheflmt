@@ -184,10 +184,11 @@ function errorText(status, text) {
   let msg = '';
   try {
     const j = JSON.parse(text);
-    msg = j.message || j.error_description || j.error || j.description || '';
+    msg = typeof j === 'string' ? j : (j && (j.message || j.error_description || j.error || j.description)) || '';
     if (typeof msg !== 'string') msg = JSON.stringify(msg);
   } catch {
-    msg = '';
+    // A plain-text body (e.g. just the field name Fulfil couldn't read): keep it only if it is short.
+    msg = text && text.length <= 120 ? text.trim() : '';
   }
   return `Fulfil said ${status}${msg ? `: ${msg.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`;
 }

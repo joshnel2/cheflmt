@@ -101,6 +101,15 @@ export function migrate() {
         await c.query("SELECT pg_advisory_xact_lock(hashtext('valley-model-tables'))");
         for (const s of modelTableStatements()) await c.query(s);
       });
+      // Data step: give existing rows their company (accounts from the chart, documents through their journal entry,
+      // invoice lines or orders) whenever that hasn't been done for the current settings. Runs once per deploy/setting
+      // change; a failure is reported and retried on the next request rather than blocking the schema.
+      try {
+        const { valleyCompany } = await import('./company.js');
+        await valleyCompany();
+      } catch (e) {
+        console.error('[valley] company backfill failed:', safeError(e));
+      }
     })().catch((e) => { migrated = null; throw e; });
   }
   return migrated;

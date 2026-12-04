@@ -221,7 +221,7 @@ test('backfill pulls the window plus open documents, skips missing models and fi
   const st = new Map((await db.query('SELECT * FROM valley.sync_state')).rows.map((x) => [x.model, x]));
   for (const k of ['sale_channel', 'budget', 'budget_line', 'statement', 'statement_line', 'payment']) assert.equal(st.get(k).phase, 'unavailable', k);
   for (const k of ['party', 'sale', 'sale_line', 'invoice', 'move_line', 'purchase']) assert.equal(st.get(k).phase, 'incremental', k);
-  assert.deepEqual(st.get('invoice').invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'payment_term_date']);
+  assert.deepEqual(st.get('invoice').invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'residual', 'untaxed_amount_to_pay', 'payment_term_date']);
   assert.deepEqual(st.get('invoice').fields_synced.filter((x) => ['company_id', 'company', 'move', 'amount_to_pay'].includes(x)).sort(), ['amount_to_pay', 'company', 'move']);
   assert.deepEqual(st.get('move_line').invalid_fields, ['date', 'company'], 'move lines take their company from the account');
   assert.equal(st.get('move_line').domain_variant, 1, 'fell back to searching move lines by move.date');
@@ -515,27 +515,47 @@ test('company: only Valley is counted when Fulfil holds several companies', { sk
   assert.equal(pickCompany([{ id: 3, name: 'Only Co' }], '').id, 3);
 });
 
-test('open amounts: estimated from the total when amount_to_pay is missing; due date falls back to the journal maturity', { skip }, async () => {
+test('open amounts: Fulfil amount, else unreconciled journal lines, else a 12-month estimate; older ones are unverified', { skip }, async () => {
+  // T1 has a journal entry with an unreconciled receivable line (ledger basis), T2 is recent with nothing (estimate),
+  // T3 is paid, T4 is 2 years old with nothing (unverified, not counted), T5 has a fully reconciled entry (paid: 0).
   await db.query(`INSERT INTO valley.invoice (id, number, type, party_id, invoice_date, state, total_amount, untaxed_amount, amount_to_pay, move_id, company_id)
     VALUES (99001, 'T1', 'out', 10, $1, 'posted', 250, 250, NULL, 99001, 1), (99002, 'T2', 'out', 10, $1, 'posted', 80, 80, NULL, NULL, 1),
-           (99003, 'T3', 'out', 10, $1, 'paid', 40, 40, NULL, NULL, 1)`, [ago(10)]);
-  await db.query(`INSERT INTO valley.move_line (id, move_id, account_id, debit, credit, maturity_date) VALUES (99001, 99001, 200, 250, 0, $1), (99002, 99001, 200, 0, 0, $2)`, [ago(-20), ago(-50)]);
+           (99003, 'T3', 'out', 10, $1, 'paid', 40, 40, NULL, NULL, 1), (99004, 'T4', 'out', 10, $2, 'posted', 900, 900, NULL, NULL, 1),
+           (99005, 'T5', 'out', 10, $2, 'posted', 70, 70, NULL, 99005, 1)`, [ago(10), ago(730)]);
+  await db.query(`INSERT INTO valley.move_line (id, move_id, account_id, debit, credit, maturity_date, reconciliation_id) VALUES
+    (99001, 99001, 200, 250, 0, $1, NULL), (99002, 99001, 200, 0, 0, $2, NULL), (99003, 99005, 200, 70, 0, $3, 5), (99004, 99001, 201, 0, 250, NULL, NULL)`, [ago(-20), ago(-50), ago(700)]);
   try {
-    const v = new Map((await db.query('SELECT id, net_to_pay, to_pay_estimated, due_date FROM valley.v_invoice WHERE id >= 99001 AND id <= 99003')).rows.map((x) => [x.id, x]));
-    assert.equal(Number(v.get(99001).net_to_pay), 250);
-    assert.equal(v.get(99001).to_pay_estimated, true);
+    const v = new Map((await db.query('SELECT id, net_to_pay, to_pay_estimated, to_pay_basis, unverified_to_pay, due_date FROM valley.v_invoice WHERE id BETWEEN 99001 AND 99005')).rows.map((x) => [x.id, x]));
+    assert.deepEqual([...v.values()].map((x) => [x.id, x.to_pay_basis, Number(x.net_to_pay)]).sort(),
+      [[99001, 'ledger', 250], [99002, 'estimate', 80], [99003, 'closed', 0], [99004, 'unverified', 0], [99005, 'ledger', 0]]);
+    assert.equal(v.get(99001).to_pay_estimated, false, 'journal lines are not an estimate');
+    assert.equal(v.get(99002).to_pay_estimated, true);
+    assert.equal(Number(v.get(99004).unverified_to_pay), 900);
     assert.equal(v.get(99001).due_date, ago(-20), 'earliest maturity on the invoice\'s journal entry');
     assert.equal(v.get(99002).due_date, ago(10), 'no due date and no entry: the invoice date');
-    assert.equal(Number(v.get(99003).net_to_pay), 0, 'paid invoices are not open');
     const ar = await queries.receivables({});
-    assert.equal(ar.aging.total, 600 + 250 + 80);
-    assert.equal(ar.aging.current, 250, 'not yet due');
-    assert.match(ar.open_amount_note, /full total is counted as open/);
+    assert.equal(ar.aging.total, 600 + 250 + 80, 'the 2-year-old invoice is not counted');
+    assert.equal(ar.aging.d90_plus, 600, 'only the seeded 100-day-old invoice; the 2-year-old one is not counted');
+    assert.equal(ar.aging.current, 250, 'T1 not yet due');
+    assert.equal(ar.aging.d1_30, 80, 'T2 dated 10 days ago with no due date is 10 days late');
+    assert.equal(ar.estimated, true);
+    assert.match(ar.open_amount_note, /^Estimate: .*last 12 months/);
+    assert.deepEqual(ar.open_amount_basis.estimate, { amount: 80, invoices: 1 });
+    assert.deepEqual(ar.open_amount_basis.from_journal, { amount: 250, invoices: 1 });
+    assert.equal(ar.unverified_older_balances.amount, 900);
+    assert.equal(ar.unverified_older_balances.invoices, 1);
+    assert.equal(ar.unverified_older_balances.oldest_invoice_date, ago(730));
+    const ov = await queries.overview({});
+    assert.equal(ov.receivables.estimated, true);
+    assert.equal(ov.receivables.unverified_older, 900);
   } finally {
-    await db.query('DELETE FROM valley.move_line WHERE id IN (99001, 99002)');
-    await db.query('DELETE FROM valley.invoice WHERE id IN (99001, 99002, 99003)');
+    await db.query('DELETE FROM valley.move_line WHERE id BETWEEN 99001 AND 99004');
+    await db.query('DELETE FROM valley.invoice WHERE id BETWEEN 99001 AND 99005');
   }
-  assert.equal((await queries.receivables({})).aging.total, 600);
+  const ar = await queries.receivables({});
+  assert.equal(ar.aging.total, 600);
+  assert.equal(ar.estimated, undefined);
+  assert.equal(ar.unverified_older_balances, undefined);
 });
 
 test('field checks: only a 400/404 naming the field skips it; 500s throw; nightly re-checks and refetches fields that start working', { skip }, async () => {
@@ -564,7 +584,7 @@ test('field checks: only a 400/404 naming the field skips it; 500s throw; nightl
     const r = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
     assert.ok(r.failed.includes('invoice'), 'the invoice fetch itself still fails while Fulfil errors');
     const st = (await db.query("SELECT invalid_fields, fields_checked, phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0];
-    assert.deepEqual(st.invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'payment_term_date']);
+    assert.deepEqual(st.invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'residual', 'untaxed_amount_to_pay', 'payment_term_date']);
     assert.equal(st.fields_checked, false);
     assert.equal(st.phase, 'incremental');
   } finally {
@@ -581,7 +601,7 @@ test('field checks: only a 400/404 naming the field skips it; 500s throw; nightl
   const again = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
   assert.equal(again.ok, true, JSON.stringify(again));
   const st = (await db.query("SELECT invalid_fields, phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0];
-  assert.deepEqual(st.invalid_fields, ['due_date', 'amount_to_pay_today', 'balance']);
+  assert.deepEqual(st.invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'residual', 'untaxed_amount_to_pay']);
   assert.equal(st.phase, 'incremental', 'refetched and back to incremental');
   assert.equal((await db.query('SELECT payment_term_date FROM valley.invoice WHERE id = 5000')).rows[0].payment_term_date, ago(70));
   assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.invoice')).rows[0].n, 4, 'same invoices, none lost');
@@ -593,6 +613,143 @@ test('field checks: only a 400/404 naming the field skips it; 500s throw; nightl
   assert.equal(once.ok, true, JSON.stringify(once));
   assert.equal((await db.query('SELECT company_id FROM valley.sale WHERE id = 1000')).rows[0].company_id, 1);
   assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'sale'")).rows[0].phase, 'incremental');
+});
+
+test('live 400s: Fulfil\'s terse "Fulfil said 400: <field>" skips the field and the sync carries on in the same run', { skip }, async () => {
+  const { namesField, FulfilError } = await import('../src/finance/fulfil.js');
+  assert.equal(namesField('Fulfil said 400: amount_to_pay_today', 'amount_to_pay_today'), true);
+  assert.equal(namesField('Fulfil said 400: company', 'company'), true);
+  assert.equal(namesField('Fulfil said 400: company', 'company_id'), false);
+  assert.equal(namesField('Fulfil said 400: amount_to_pay_today', 'amount_to_pay'), false, 'a longer field name is not this one');
+
+  // The exact message the client builds from Fulfil's answer.
+  fake.failOnPage.add('accounting_date');
+  try {
+    await assert.rejects(client().searchRead('account.invoice', { fields: ['id', 'accounting_date'], limit: 10 }),
+      (e) => e instanceof FulfilError && e.status === 400 && e.message === 'Fulfil said 400: accounting_date');
+
+    // Like live: the field list was checked earlier, so nothing is re-probed, and the page fetch itself gets the 400.
+    await db.query("UPDATE valley.sync_state SET fields_checked = true WHERE model = 'invoice'");
+    fake.put('account.invoice', { id: 5002, untaxed_amount: '310.00', total_amount: '310.00', amount_to_pay: '310.00' });
+    const r = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(!r.failed.includes('invoice'));
+    const st = (await db.query("SELECT invalid_fields, phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0];
+    assert.ok(st.invalid_fields.includes('accounting_date'), 'added to invalid_fields');
+    assert.equal(st.phase, 'incremental');
+    assert.equal(Number((await db.query('SELECT total_amount FROM valley.invoice WHERE id = 5002')).rows[0].total_amount), 310, 'the edit synced in the same run');
+  } finally {
+    fake.failOnPage.clear();
+  }
+  // A changed field list (a new code version) is re-checked on the next run, without waiting for the nightly job.
+  const changed = { ...(await db.query("SELECT * FROM valley.sync_state WHERE model = 'invoice'")).rows[0] };
+  assert.equal(sync.fieldsChanged({ cols: [{ field: 'number' }, { field: 'brand_new' }] }, changed), true);
+  await db.query("UPDATE valley.sync_state SET fields_checked = false WHERE model = 'invoice'");
+  const back = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(back.ok, true, JSON.stringify(back));
+  const st = (await db.query("SELECT invalid_fields, phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0];
+  assert.ok(!st.invalid_fields.includes('accounting_date'), 'works again once Fulfil answers');
+  assert.equal(st.phase, 'incremental');
+  fake.put('account.invoice', { id: 5002, untaxed_amount: '300.00', total_amount: '300.00', amount_to_pay: '300.00' });
+  assert.equal((await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 })).ok, true);
+});
+
+test('history reload: the admin button resets every model and runs a sync straight away; admins with finance only', { skip }, async () => {
+  const A = new Client();
+  await A.login('boss');
+  const P = new Client();
+  await P.login('plain');
+  assert.equal((await P.req('POST', '/api/admin/valley/resync')).status, 403);
+  const before = (await db.query('SELECT count(*)::int AS n FROM valley.invoice')).rows[0].n;
+  const r = await A.req('POST', '/api/admin/valley/resync');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.ok(r.data.reset > 5, 'every model reset');
+  assert.equal(r.data.ok, true, JSON.stringify(r.data));
+  const st = (await db.query("SELECT model, phase, fields_checked FROM valley.sync_state WHERE phase NOT IN ('incremental', 'unavailable')")).rows;
+  assert.deepEqual(st, [], 'whole history fetched again and back to incremental');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.invoice')).rows[0].n, before, 'nothing lost or duplicated');
+});
+
+test('company resolution: existing rows get a company from the chart, their entry or lines; unmatched rows are left out', { skip }, async () => {
+  const company = await import('../src/finance/company.js');
+  const { deriveAccountCompanies, accountIdRanges, companyMeta, resetCompanyCache, valleyCompany } = company;
+  assert.deepEqual(accountIdRanges('1677-1953, 2001'), [[1677, 1953], [2001, 2001]]);
+  const chart = [
+    { id: 1, parent_id: null, name: 'Valley chart' }, { id: 2, parent_id: 1, name: 'VFS Checking' }, { id: 3, parent_id: 1, name: 'Sales' },
+    { id: 10, parent_id: null, name: 'Sister chart' }, { id: 11, parent_id: 10, name: 'Sales', company_id: 2 }, { id: 12, parent_id: 10, name: 'Checking' },
+    { id: 20, parent_id: null, name: 'Loose' }, { id: 1824, parent_id: null, name: 'Revenue' },
+  ];
+  assert.deepEqual([...deriveAccountCompanies(chart, 4, accountIdRanges('1677-1953')).entries()],
+    [[1, 4], [2, 4], [3, 4], [10, 2], [11, 2], [12, 2], [20, null], [1824, 4]], 'VFS-named chart → Valley; a chart naming one company → that company; listed ids → Valley');
+  assert.equal(deriveAccountCompanies([{ id: 5, name: 'Checking' }], 4, []).get(5), null);
+
+  // Existing rows with no company: a VFS account, an entry on it whose invoice is linked only by the entry's origin,
+  // and an invoice nothing can place.
+  await db.query("INSERT INTO valley.account (id, code, name, kind, company_id) VALUES (99100, '1015', 'VFS Petty Cash', 'other', NULL)");
+  await db.query(`INSERT INTO valley.move (id, number, date, state, origin, company_id) VALUES (99100, 'M99100', $1, 'posted', 'account.invoice,99100', NULL)`, [ago(5)]);
+  await db.query('INSERT INTO valley.move_line (id, move_id, account_id, debit, credit) VALUES (99100, 99100, 99100, 55, 0), (99101, 99100, 202, 0, 55)');
+  await db.query(`INSERT INTO valley.invoice (id, number, type, party_id, invoice_date, state, total_amount, untaxed_amount, amount_to_pay, company_id)
+    VALUES (99100, 'U1', 'in', 12, $1, 'posted', 55, 55, 55, NULL), (99101, 'U2', 'in', 12, $1, 'posted', 999, 999, 999, NULL)`, [ago(5)]);
+  try {
+    const inView = async () => (await db.query('SELECT id FROM valley.v_invoice WHERE id IN (99100, 99101) ORDER BY id')).rows.map((x) => x.id);
+    assert.deepEqual(await inView(), [], 'rows with no company are excluded while the filter is on');
+    // What a deploy does: the settings signature no longer matches, so the first call works out every row's company.
+    await db.query("UPDATE valley.scope SET resolved_sig = 'old'");
+    resetCompanyCache();
+    const c = await valleyCompany();
+    assert.equal(c.id, 1);
+    assert.deepEqual(c.unresolved, { invoices: 1 });
+    assert.deepEqual(await inView(), [99100], 'placed through its journal entry; the other stays out');
+    assert.equal((await db.query('SELECT company_resolved FROM valley.account WHERE id = 99100')).rows[0].company_resolved, 1);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.v_move_line WHERE move_id = 99100')).rows[0].n, 2);
+    const meta = companyMeta(c);
+    assert.deepEqual(meta.company_filter.unresolved, { invoices: 1 });
+    assert.match(meta.company_note, /1 invoices couldn't be matched to a Fulfil company yet, so they are left out/);
+    const ap = await queries.payables({});
+    assert.equal(ap.aging.total, 300 + 55);
+    assert.deepEqual(ap.company_filter.unresolved, { invoices: 1 });
+  } finally {
+    await db.query('DELETE FROM valley.move_line WHERE id IN (99100, 99101)');
+    await db.query('DELETE FROM valley.move WHERE id = 99100');
+    await db.query('DELETE FROM valley.invoice WHERE id IN (99100, 99101)');
+    await db.query('DELETE FROM valley.account WHERE id = 99100');
+    await db.query("UPDATE valley.scope SET resolved_sig = 'old'");
+    resetCompanyCache();
+  }
+  assert.deepEqual((await valleyCompany()).unresolved, {});
+  assert.equal((await queries.payables({})).company_filter.unresolved, undefined);
+});
+
+test('nightly: open invoices are read again so a stale state is corrected; a big inventory gap is flagged', { skip }, async () => {
+  // Fulfil says 5001 is paid (and it hasn't been edited since), but the local copy went stale.
+  await db.query("UPDATE valley.invoice SET state = 'posted', amount_to_pay = 50 WHERE id = 5001");
+  const n = await sync.runNightly({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(n.ok, true, JSON.stringify(n));
+  const stats = (await db.query('SELECT stats FROM valley.sync_run WHERE id = $1', [n.run])).rows[0].stats;
+  assert.ok(stats.open_invoices.rows >= 1, JSON.stringify(stats));
+  assert.equal((await db.query('SELECT state FROM valley.invoice WHERE id = 5001')).rows[0].state, 'paid');
+
+  const { inventoryGap, statements } = await import('../src/finance/analysis.js');
+  const g = inventoryGap(189000, 13600000, '2026-12-03');
+  assert.equal(g.difference, 13411000);
+  assert.match(g.note, /^Check the inventory accounts: the ledger shows \$13,600,000 .* \$189,000/);
+  assert.equal(inventoryGap(200, -200, '2026-12-03'), null, 'small gaps are normal');
+  assert.equal(inventoryGap(100000, 110000, '2026-12-03'), null);
+
+  assert.equal((await statements({})).balance_sheet.inventory_flag, undefined);
+  // Fulfil's balance for the inventory account says $1M; stock on hand at cost is $200.
+  await db.query('UPDATE valley.account_balance SET balance = balance + 1000000 WHERE account_id = 206');
+  try {
+    const st = await statements({});
+    assert.ok(st.balance_sheet.inventory_flag, JSON.stringify(st.balance_sheet));
+    assert.match(st.warnings[0], /Check the inventory accounts/);
+    const row = st.reconciliation.find((x) => x.check.startsWith('Inventory'));
+    assert.equal(row.flagged, true);
+    assert.equal(row.ok, false);
+  } finally {
+    await db.query('UPDATE valley.account_balance SET balance = balance - 1000000 WHERE account_id = 206');
+  }
+  assert.equal((await statements({})).warnings, undefined);
 });
 
 test('periods: every page follows the selected range, and different ranges give different totals', { skip }, async () => {

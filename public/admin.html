@@ -40,7 +40,7 @@
     <section class="panel">
       <h2>Valley sync (Fulfil)</h2>
       <p class="muted">Progress of the Fulfil → database sync for Valley Food Storage. Shows models, phases and errors only, never figures. Runs every 10 minutes; the first runs are the backfill.</p>
-      <div class="row gap"><button class="btn small" id="valley-run">Run a sync now</button><span class="muted small" id="valley-note"></span></div>
+      <div class="row gap"><button class="btn small" id="valley-run">Run a sync now</button><button class="btn small" id="valley-resync" title="Fetch every record from the start of the history again, so columns added since they were first synced fill in. Figures stay visible while it runs; it finishes over the next few 10-minute runs.">Re-sync history now</button><span class="muted small" id="valley-note"></span></div>
       <table class="data" id="valley"></table>
     </section>
 

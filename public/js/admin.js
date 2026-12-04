@@ -35,6 +35,14 @@ async function loadValley() {
     $('#valley').innerHTML = '';
   }
 }
+$('#valley-resync').onclick = async () => {
+  if (!confirm('Fetch all Valley history from Fulfil again? Figures stay visible meanwhile; it completes over the next few sync runs.')) return;
+  $('#valley-resync').disabled = true;
+  $('#valley-note').textContent = 'Starting the history reload (the first run takes up to 4 minutes)…';
+  try { const r = await api('/api/admin/valley/resync', { method: 'POST' }); toast(r.skipped ? `Reload queued: ${r.skipped}` : `History reload started for ${r.reset} models${r.ok ? '' : ' (this run had errors)'}`); } catch (ex) { toast(ex.message, 'err'); }
+  $('#valley-resync').disabled = false;
+  loadValley();
+};
 $('#valley-run').onclick = async () => {
   $('#valley-run').disabled = true;
   $('#valley-note').textContent = 'Running (up to 4 minutes)…';

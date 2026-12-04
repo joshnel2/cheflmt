@@ -464,6 +464,20 @@ on('POST', '/api/admin/valley/sync', async (req, res) => {
   });
 });
 
+// Admin: fetch Valley's whole history from Fulfil again (fields re-checked), then start a sync run straight away.
+on('POST', '/api/admin/valley/resync', async (req, res) => {
+  const { user } = await requireAdmin(req);
+  requireFinance(user);
+  rateLimit(`valley-sync:${user.username}`, 6, 600);
+  await valleyRoute(res, async () => {
+    financeKey();
+    const mod = await valley();
+    const reset = await mod.requestHistoryReload();
+    const r = await mod.runSync({ deadline: Date.now() + 250e3 });
+    json(res, { ok: r.ok, reset: reset.models, skipped: r.skipped || undefined, run: r.run, failed: r.failed });
+  });
+});
+
 // ------------------------------------------------------------------ Valley dashboard pages (finance permission only)
 // Agent accounts are read-only MCP logins: they get the Valley tools, not the web pages.
 const pages = () => import('./finance/pages.js');

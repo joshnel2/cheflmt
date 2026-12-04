@@ -9,6 +9,14 @@ const SECTIONS = [
 ];
 const PRESETS = [['mtd', 'This month'], ['3m', '3 months'], ['5m', '5 months'], ['12m', '12 months'], ['all', 'All history'], ['custom', 'Custom']];
 
+// Open AR/AP quality: how much rests on the 12-month estimate, and older balances left out as unverified.
+const olderSub = (x) => (x.unverified_older ? ` · ${money(x.unverified_older)} unverified older balances not counted` : '');
+const basisSub = (d) => (d.estimated && d.open_amount_basis ? ` · ${money(d.open_amount_basis.estimate.amount)} estimated` : '');
+const unverifiedTile = (d) => (d.unverified_older_balances ? [{
+  label: 'Unverified older balances', value: money(d.unverified_older_balances.amount),
+  sub: `${fmtNum(d.unverified_older_balances.invoices)} invoices over 12 months old · not in the totals, probably paid`, badge: 'unverified',
+}] : []);
+
 const me = await loadMe();
 if (me.user.kind === 'agent') location.href = '/settings';
 if (!me.user.finance) location.href = '/';
@@ -90,8 +98,8 @@ const VIEWS = {
       <h2 class="tile-head">Right now <span class="muted small">(${esc(asOfToday(d.cash_today_as_of))}, not affected by the period)</span></h2>
       ${tiles([
         { label: 'Cash today', value: d.cash_accounts_found ? money(d.cash_today) : '—', sub: d.cash_accounts_found ? `${d.cash_accounts_found} bank/cash account${d.cash_accounts_found > 1 ? 's' : ''} · partial (bank activity not in Fulfil)` : 'No cash accounts identified yet', tone: d.cash_today < 0 ? 'bad' : '', badge: est },
-        { label: 'Receivables open', value: money(h.receivables.open_total), sub: `${money(h.receivables.over_60_days_past_due)} over 60 days past due`, tone: h.receivables.over_60_days_past_due > 0 ? 'warn' : '' },
-        { label: 'Payables open', value: money(h.payables.open_total), sub: `${money(h.payables.due_within_7_days_or_overdue)} due in 7 days or overdue` },
+        { label: 'Receivables open', value: money(h.receivables.open_total), sub: `${money(h.receivables.over_60_days_past_due)} over 60 days past due${olderSub(h.receivables)}`, tone: h.receivables.over_60_days_past_due > 0 ? 'warn' : '', badge: h.receivables.estimated ? 'estimate' : '' },
+        { label: 'Payables open', value: money(h.payables.open_total), sub: `${money(h.payables.due_within_7_days_or_overdue)} due in 7 days or overdue${olderSub(h.payables)}`, badge: h.payables.estimated ? 'estimate' : '' },
         { label: 'Inventory at cost', value: h.inventory.value === null ? '—' : money(h.inventory.value), sub: h.inventory.as_of ? `as of ${day(h.inventory.as_of)}` : 'first snapshot tonight' },
         { label: 'Open orders', value: fmtNum(h.open_orders.count), sub: `${money(h.open_orders.untaxed)} not yet shipped or invoiced` },
         { label: 'Shipped, not invoiced', value: fmtNum(h.shipped_not_invoiced.count), sub: money(h.shipped_not_invoiced.untaxed), tone: h.shipped_not_invoiced.count ? 'warn' : '' },
@@ -130,10 +138,11 @@ const VIEWS = {
       ])}
       <h2 class="tile-head">Open today <span class="muted small">(${esc(asOfToday(d.as_of))}, not affected by the period)</span></h2>
       ${tiles([
-        { label: 'Open receivables', value: money(a.total), sub: `${fmtNum(d.open_invoices)} open invoices` },
+        { label: 'Open receivables', value: money(a.total), sub: `${fmtNum(d.open_invoices)} open invoices${basisSub(d)}`, badge: d.estimated ? 'estimate' : '' },
         { label: 'Past due', value: money(pastDue), sub: a.total ? `${((pastDue / a.total) * 100).toFixed(0)}% of open` : '', tone: pastDue > 0 ? 'warn' : '' },
         { label: 'Over 90 days', value: money(a.d90_plus), tone: a.d90_plus > 0 ? 'bad' : '' },
         { label: 'Coming due', value: money(d.due_next_7_days), sub: `next 7 days · ${money(d.due_in_8_to_14_days)} in 8–14 days` },
+        ...unverifiedTile(d),
       ])}
       <div class="vgrid">${fig('c-aging')}${fig('c-ar')}${fig('c-inv-m')}
         ${panel(`${h2('Customers owing the most', 'As of today.')}${table(d.largest_customers, [
@@ -231,10 +240,11 @@ const VIEWS = {
       ])}
       <h2 class="tile-head">Open today <span class="muted small">(${esc(asOfToday(d.as_of))}, not affected by the period)</span></h2>
       ${tiles([
-        { label: 'Open payables', value: money(a.total), sub: `${fmtNum(d.open_invoices)} open bills` },
+        { label: 'Open payables', value: money(a.total), sub: `${fmtNum(d.open_invoices)} open bills${basisSub(d)}`, badge: d.estimated ? 'estimate' : '' },
         { label: 'Overdue', value: money(s.overdue), sub: `${fmtNum(s.overdue_bills)} bills`, tone: s.overdue > 0 ? 'bad' : '' },
         { label: 'Due next 7 days', value: money(d.due_next_7_days) },
         { label: 'Due in 8–14 days', value: money(d.due_in_8_to_14_days) },
+        ...unverifiedTile(d),
       ])}
       <div class="vgrid">${fig('c-sched')}${fig('c-aging')}
         ${panel(`${h2('Overdue bills')}${table(s.overdue_list, [{ key: 'number', label: 'Bill' }, { key: 'supplier', label: 'Supplier' }, { key: 'due_date', label: 'Due' },
@@ -375,18 +385,19 @@ const VIEWS = {
     const bs = d.balance_sheet;
     const cats = is.months.map((m) => m.month);
     $('#view').innerHTML = `
+      ${(d.warnings || []).map((n) => `<div class="notice bad">▲ ${esc(n)}</div>`).join('')}
       ${d.notes.map((n) => `<div class="notice">${esc(n)}</div>`).join('')}
       <div class="vgrid">
         ${panel(`${h2('Income statement')}${est ? `<span class="est">${esc(est)}</span>` : ''}<div class="table-wrap"><table class="data"><thead><tr><th></th>${is.months.map((m) => `<th class="num">${esc(fmtPeriod(m.month))}</th>`).join('')}<th class="num">Total</th></tr></thead>
           <tbody>${rows.map(([k, l]) => `<tr><td>${['gross_profit', 'net_income'].includes(k) ? `<strong>${esc(l)}</strong>` : esc(l)}</td>${is.months.map((m) => `<td class="num">${esc(fmt(k, m[k]))}</td>`).join('')}<td class="num">${esc(fmt(k, is.total[k]))}</td></tr>`).join('')}</tbody></table></div>`, 'wide')}
         ${fig('c-ni')}
         ${panel(`${h2('Balance sheet', `As of ${day(bs.as_of)} (end of the period)${bs.partial ? ' · partial: opening balances not loaded yet' : ''}`)}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(
-          [['cash', 'Cash'], ['ar', 'Receivables'], ['inventory', 'Inventory'], ['asset', 'Other assets'], ['ap', 'Payables'], ['liability', 'Other liabilities'], ['equity', 'Equity (booked)'],
+          [['cash', 'Cash'], ['ar', 'Receivables'], ['inventory', bs.inventory_flag ? `Inventory ▲ flagged: stock on hand is ${money(bs.inventory_flag.stock)}` : 'Inventory'], ['asset', 'Other assets'], ['ap', 'Payables'], ['liability', 'Other liabilities'], ['equity', 'Equity (booked)'],
             ['current_year_earnings', `Current-year earnings (since ${day(bs.fiscal_year_start)})`], ['total_equity', 'Total equity']].filter(([k]) => bs[k] !== undefined && bs[k] !== null).map(([k, l]) => ({ l, v: bs[k] })),
           [{ key: 'l', label: 'Category', fmt: (v) => v }, { key: 'v', label: 'Balance', num: true, fmt: money }])}`)}
         ${panel(`${h2('Reconciliation checks', 'Open invoices vs the general ledger, as of today.')}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(d.reconciliation, [{ key: 'check', label: 'Check' }, { key: 'subledger', label: 'Sub-ledger', num: true, fmt: money },
           { key: 'ledger', label: 'Ledger', num: true, fmt: money }, { key: 'difference', label: 'Difference', num: true, fmt: money },
-          { key: 'ok', label: 'Status', html: (r) => (r.ok ? '<span class="chip good">✓ Agrees</span>' : '<span class="chip warn">▲ Differs</span>') }])}`, 'wide')}
+          { key: 'ok', label: 'Status', html: (r) => (r.flagged ? '<span class="chip bad">▲ Check accounts</span>' : r.ok ? '<span class="chip good">✓ Agrees</span>' : '<span class="chip warn">▲ Differs</span>') }])}`, 'wide')}
         ${panel(`${h2('Account activity', 'Posted journal items in the period.')}${table(d.accounts, [{ key: 'code', label: 'Code' }, { key: 'account', label: 'Account' },
           { key: 'category', label: 'Category', fmt: (v, r) => `${LABEL[v] || v || '—'}${r.category_guessed ? ' (guessed)' : ''}` }, { key: 'debit', label: 'Debit', num: true, fmt: moneyC }, { key: 'credit', label: 'Credit', num: true, fmt: moneyC }])}`, 'wide')}
       </div>`;

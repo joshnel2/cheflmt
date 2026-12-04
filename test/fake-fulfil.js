@@ -51,6 +51,9 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
     remove(model, id) { db.get(model).delete(id); },
     stock: new Map(), // `${location}:${product}` -> qty
     fail500: new Set(), // fields that make search_read answer 500 (a Fulfil-side error, not an unknown field)
+    // fields that read fine for a single record but fail on a full page with Fulfil's terse 400 (the body is just the
+    // field name), as live Fulfil does for some computed fields
+    failOnPage: new Set(),
     ignoreLocations: false,
   };
 
@@ -108,6 +111,7 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
       if (m[2] === 'search_count') return send(200, recs.length);
       for (const f of b.fields || []) if (api.fail500.has(f)) return send(500, { message: 'Internal server error' });
       for (const f of b.fields || []) if (!known.has(f)) return send(400, { message: `Unknown field "${f}" on ${model}` });
+      for (const f of b.fields || []) if (api.failOnPage.has(f) && (b.limit || 1000) > 1) return send(400, { message: f });
       recs.sort((x, y) => x.id - y.id);
       recs = recs.slice(b.offset || 0, (b.offset || 0) + (b.limit || 1000));
       if (model === 'product.product' && b.context?.locations) {

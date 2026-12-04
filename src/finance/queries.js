@@ -115,6 +115,11 @@ export function priorPeriod(from, to) {
 
 // Headline figures. With from/to: that period against the one just before it. With month (YYYY-MM) or nothing: the
 // month (to date) against the whole prior month. Receivables, payables, inventory and open orders are as of today.
+const qualityTile = (q) => ({
+  ...(q.estimate.invoices ? { estimated: true, estimated_amount: q.estimate.amount } : {}),
+  ...(q.unverified_older.invoices ? { unverified_older: q.unverified_older.amount, unverified_older_invoices: q.unverified_older.invoices } : {}),
+});
+
 export async function overview({ month, from, to } = {}) {
   await ready();
   const today = todayET();
@@ -130,6 +135,7 @@ export async function overview({ month, from, to } = {}) {
     end = [monthEnd(start), today].sort()[0];
     prev = { from: monthsBack(start, 1), to: addDays(start, -1), complete: monthsBack(start, 1) >= backfillFrom() };
   }
+  const [arq, apq] = await Promise.all([openQuality('out'), openQuality('in')]);
   const [cur, before, ar, ap, inv, open, sni] = await Promise.all([
     monthFigures(start, end),
     monthFigures(prev.from, prev.to),
@@ -150,8 +156,8 @@ export async function overview({ month, from, to } = {}) {
     this_period: cur,
     prior_period: { ...before, complete: prev.complete },
     prior_month: before, // older name, kept for callers that read it
-    receivables: { as_of: today, open_total: money(ar.rows[0].total), over_60_days_past_due: money(ar.rows[0].over60) },
-    payables: { as_of: today, open_total: money(ap.rows[0].total), due_within_7_days_or_overdue: money(ap.rows[0].due7) },
+    receivables: { as_of: today, open_total: money(ar.rows[0].total), over_60_days_past_due: money(ar.rows[0].over60), ...qualityTile(arq) },
+    payables: { as_of: today, open_total: money(ap.rows[0].total), due_within_7_days_or_overdue: money(ap.rows[0].due7), ...qualityTile(apq) },
     inventory: inv.rows[0] ? { value: money(inv.rows[0].v), as_of: inv.rows[0].as_of, basis: 'Company total, counted once (not summed across warehouses).' } : { value: null, note: 'No inventory snapshot yet (taken nightly).' },
     open_orders: { as_of: today, count: open.rows[0].n, untaxed: money(open.rows[0].v) },
     shipped_not_invoiced: { as_of: today, count: sni.rows[0].n, untaxed: money(sni.rows[0].v) },
@@ -260,10 +266,12 @@ async function aging(side, limit) {
   ]);
   const names = await partyNames(top.rows.map((x) => x.party_id));
   const row = b.rows[0];
-  const estimated = (await query(`SELECT bool_or(to_pay_estimated) AS e ${base}`, [side, CLOSED_INVOICE])).rows[0].e;
+  const q = await openQuality(side);
   return {
     ...(await meta()), as_of: today,
-    ...(estimated ? { open_amount_note: ESTIMATED_NOTE } : {}),
+    ...(q.estimate.invoices ? { estimated: true, open_amount_note: ESTIMATED_NOTE } : {}),
+    open_amount_basis: q,
+    ...(q.unverified_older.invoices ? { unverified_older_balances: q.unverified_older } : {}),
     open_invoices: row.n,
     aging: { current: money(row.current), d1_30: money(row.d1_30), d31_60: money(row.d31_60), d61_90: money(row.d61_90), d90_plus: money(row.d90_plus), total: money(row.total) },
     due_next_7_days: money(due.rows[0].next7), due_in_8_to_14_days: money(due.rows[0].next8_14),
@@ -301,7 +309,26 @@ export async function periodActivity(side, { from, to } = {}) {
   };
 }
 
-const ESTIMATED_NOTE = 'Fulfil\'s amount to pay is not synced for some open invoices, so their full total is counted as open (part payments are not reflected).';
+const ESTIMATED_NOTE = 'Estimate: some open invoices have neither Fulfil\'s amount to pay nor journal lines synced yet, so posted invoices from the last 12 months count at their full total (part payments are not reflected). Older ones are left out and shown separately as unverified older balances.';
+const UNVERIFIED_NOTE = 'Posted invoices older than 12 months that Fulfil still marks open, with no open amount or journal lines synced to confirm it. Most are probably paid; they are not included in the totals above.';
+
+// How the open amounts were worked out: Fulfil's own amount to pay, unreconciled journal lines, or the 12-month estimate.
+// Older invoices with neither are not counted, only reported here.
+export async function openQuality(side) {
+  const r = (await query(`SELECT
+      coalesce(sum(net_to_pay) FILTER (WHERE to_pay_basis = 'fulfil'),0) AS fulfil, count(*) FILTER (WHERE to_pay_basis = 'fulfil' AND net_to_pay <> 0)::int AS fulfil_n,
+      coalesce(sum(net_to_pay) FILTER (WHERE to_pay_basis = 'ledger'),0) AS ledger, count(*) FILTER (WHERE to_pay_basis = 'ledger' AND net_to_pay <> 0)::int AS ledger_n,
+      coalesce(sum(net_to_pay) FILTER (WHERE to_pay_basis = 'estimate'),0) AS est, count(*) FILTER (WHERE to_pay_basis = 'estimate' AND net_to_pay <> 0)::int AS est_n,
+      coalesce(sum(unverified_to_pay),0) AS unv, count(*) FILTER (WHERE unverified_to_pay <> 0)::int AS unv_n,
+      min(invoice_date) FILTER (WHERE unverified_to_pay <> 0) AS unv_oldest
+    FROM valley.v_invoice WHERE side = $1 AND NOT (state = ANY($2))`, [side, CLOSED_INVOICE])).rows[0];
+  return {
+    from_fulfil: { amount: money(r.fulfil), invoices: r.fulfil_n },
+    from_journal: { amount: money(r.ledger), invoices: r.ledger_n },
+    estimate: { amount: money(r.est), invoices: r.est_n },
+    unverified_older: { amount: money(r.unv), invoices: r.unv_n, oldest_invoice_date: r.unv_oldest, note: UNVERIFIED_NOTE },
+  };
+}
 
 export async function receivables({ limit, from, to } = {}) {
   const out = await aging('out', limit);

@@ -399,6 +399,21 @@ export async function budget({ as_of } = {}) {
 }
 
 // ---------------------------------------------------------------- statements and reconciliation
+// The inventory accounts and the stock on hand should be roughly the same size. A gap of more than 25% (and $25,000)
+// usually means accounts that aren't stock are categorized as inventory, or stock moves that never posted to the ledger.
+// The balance sheet still shows the ledger figure, but it is flagged rather than passed off as an asset value.
+export function inventoryGap(stock, ledger, asOf) {
+  if (ledger === null || ledger === undefined) return null;
+  const diff = ledger - stock;
+  if (Math.abs(diff) <= Math.max(25000, Math.abs(stock) * 0.25)) return null;
+  const fmt = (v) => `${v < 0 ? '-' : ''}$${Math.round(Math.abs(v)).toLocaleString('en-US')}`;
+  return {
+    ledger: money(ledger), stock: money(stock), stock_as_of: asOf, difference: money(diff),
+    note: `Check the inventory accounts: the ledger shows ${fmt(ledger)} of inventory but stock on hand at cost is ${fmt(stock)} (${asOf}), a gap of ${fmt(Math.abs(diff))}. `
+      + 'The balance sheet\'s inventory (and total assets) include the ledger figure, so treat them as unreliable until the accounts categorized as inventory are checked in Admin → Valley accounts.',
+  };
+}
+
 export async function statements({ from, to } = {}) {
   await ready();
   const r = range({ from, to });
@@ -422,7 +437,13 @@ export async function statements({ from, to } = {}) {
     check('Receivables: open customer invoices vs AR accounts (today)', Number(arSub.rows[0].v), gl.ar || 0),
     check('Payables: open supplier bills vs AP accounts (today)', Number(apSub.rows[0].v), gl.ap || 0),
   ];
-  if (invSnap.rows[0]) recon.push(check(`Inventory: stock valued at cost (${invSnap.rows[0].as_of}) vs inventory accounts`, Number(invSnap.rows[0].v), invGl, 'Stock is valued at current cost price; the ledger at historical cost, so small differences are normal.'));
+  let inventoryFlag = null;
+  if (invSnap.rows[0]) {
+    const row = check(`Inventory: stock valued at cost (${invSnap.rows[0].as_of}) vs inventory accounts`, Number(invSnap.rows[0].v), invGl, 'Stock is valued at current cost price; the ledger at historical cost, so small differences are normal.');
+    inventoryFlag = inventoryGap(Number(invSnap.rows[0].v), invGl, invSnap.rows[0].as_of);
+    if (inventoryFlag) Object.assign(row, { ok: false, flagged: true, note: inventoryFlag.note });
+    recon.push(row);
+  }
   const fmt = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === 'number' ? (k.endsWith('_pct') ? (v === null ? null : Math.round(v * 10) / 10) : money(v)) : v]));
   const KEYS = ['revenue', 'cogs', 'gross_profit', 'opex', 'other_income', 'other_expense', 'net_income'];
   const tot = is.months.reduce((t, m) => { for (const k of KEYS) t[k] += m[k]; return t; }, Object.fromEntries(KEYS.map((k) => [k, 0])));
@@ -433,9 +454,11 @@ export async function statements({ from, to } = {}) {
       as_of: r.to, partial: bs.partial, fiscal_year_start: bs.fiscal_year_start,
       ...Object.fromEntries(Object.entries(bs.by_category).map(([k, v]) => [k, money(v)])),
       total_equity: money((bs.by_category.equity || 0) + (bs.by_category.current_year_earnings || 0)),
+      ...(inventoryFlag ? { inventory_flag: inventoryFlag } : {}),
     },
     reconciliation: recon,
     mapping_guessed: is.guessed_mapping,
+    ...(inventoryFlag ? { warnings: [inventoryFlag.note] } : {}),
     notes: [
       ...(is.guessed_mapping ? ['Some accounts are categorized by a guess from their type, name or number; check them in Admin → Valley accounts.'] : []),
       JOURNAL_NOTE,

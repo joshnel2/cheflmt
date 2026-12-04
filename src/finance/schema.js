@@ -95,36 +95,76 @@ export function modelTableStatements() {
   // Which fields each model was last fetched with (a field that starts working again triggers a re-backfill).
   out.push('ALTER TABLE valley.sync_state ADD COLUMN IF NOT EXISTS fields_synced text[]');
   // Fulfil holds several companies (Holdings, Valley, and the other operating companies). valley.scope names the one
-  // the portal reports on (VALLEY_COMPANY_ID, or detected by name; see company.js). The v_* views below keep only that
-  // company's rows. Rows whose company isn't known yet (not synced, or the field isn't available) are kept.
+  // the portal reports on (VALLEY_COMPANY_ID, or detected by name; see company.js). The v_* views keep only that
+  // company's rows. A row's company is Fulfil's company field when it has one, else company_resolved, which
+  // company.js derives (accounts from their chart tree or name, journal entries from their accounts, invoices from
+  // their journal entry or line accounts, orders from their invoices). Rows with no known company are left out while a
+  // company is in force (pages say how many).
   out.push(`CREATE TABLE IF NOT EXISTS valley.scope (
     id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1), company_id bigint, updated_at timestamptz NOT NULL DEFAULT now())`);
+  out.push('ALTER TABLE valley.scope ADD COLUMN IF NOT EXISTS resolved_sig text');
+  out.push('ALTER TABLE valley.scope ADD COLUMN IF NOT EXISTS resolved_at timestamptz');
+  out.push("ALTER TABLE valley.scope ADD COLUMN IF NOT EXISTS unresolved jsonb NOT NULL DEFAULT '{}'");
+  for (const t of ['account', 'move', 'invoice', 'sale', 'purchase']) {
+    out.push(`ALTER TABLE valley.${t} ADD COLUMN IF NOT EXISTS company_resolved bigint`);
+    out.push(`CREATE INDEX IF NOT EXISTS ${t}_company_resolved ON valley.${t} (company_resolved)`);
+  }
+  // The invoice's journal entry: Fulfil's move field, else the entry whose origin is the invoice.
+  out.push('ALTER TABLE valley.invoice ADD COLUMN IF NOT EXISTS move_resolved bigint');
+  out.push('CREATE INDEX IF NOT EXISTS move_origin ON valley.move (origin)');
   out.push('DROP VIEW IF EXISTS valley.v_invoice_line, valley.v_invoice, valley.v_move_line, valley.v_account, valley.v_sale, valley.v_purchase');
   const SCOPE = '(SELECT company_id FROM valley.scope WHERE id = 1)';
-  const inScope = (expr) => `(${SCOPE} IS NULL OR ${expr} IS NULL OR ${expr} = ${SCOPE})`;
-  out.push(`CREATE VIEW valley.v_account AS SELECT a.* FROM valley.account a WHERE ${inScope('a.company_id')}`);
-  out.push(`CREATE VIEW valley.v_sale AS SELECT s.* FROM valley.sale s WHERE ${inScope('s.company_id')}`);
-  out.push(`CREATE VIEW valley.v_purchase AS SELECT p.* FROM valley.purchase p WHERE ${inScope('p.company_id')}`);
+  const inScope = (expr) => `(${SCOPE} IS NULL OR ${expr} = ${SCOPE})`;
+  const co = (x) => `coalesce(${x}.company_id, ${x}.company_resolved)`;
+  out.push(`CREATE VIEW valley.v_account AS SELECT a.* FROM valley.account a WHERE ${inScope(co('a'))}`);
+  out.push(`CREATE VIEW valley.v_sale AS SELECT s.* FROM valley.sale s WHERE ${inScope(co('s'))}`);
+  out.push(`CREATE VIEW valley.v_purchase AS SELECT p.* FROM valley.purchase p WHERE ${inScope(co('p'))}`);
   // A journal item belongs to its account's company (accounts are per company), or its own company field if Fulfil has one.
   out.push(`CREATE VIEW valley.v_move_line AS SELECT ml.* FROM valley.move_line ml LEFT JOIN valley.account a ON a.id = ml.account_id
-    WHERE ${inScope('coalesce(ml.company_id, a.company_id)')}`);
+    WHERE ${inScope(`coalesce(ml.company_id, ${co('a')})`)}`);
   // Invoices with the side (out = customer/AR, in = supplier/AP) and amounts signed so credit notes subtract.
   // Older Fulfil/Tryton versions use out_invoice/out_credit_note types with positive amounts.
-  // Open amount: Fulfil's amount_to_pay when synced; otherwise the full total of a posted invoice (to_pay_estimated).
+  // Open amount (net_to_pay), by to_pay_basis:
+  //   fulfil      - Fulfil's amount_to_pay (or residual) when the instance gives it;
+  //   ledger      - the unreconciled receivable/payable lines of the invoice's journal entry;
+  //   estimate    - a posted invoice from the last 12 months with neither: its full total (pages say "estimate");
+  //   unverified  - an older posted invoice with neither: not counted as open; its total is unverified_to_pay instead;
+  //   closed      - draft, paid or cancelled.
   // Due date: Fulfil's due date, else the earliest maturity date on the invoice's journal entry, else the invoice date.
   const inv = MODELS.find((m) => m.table === 'invoice').cols.map((x) => x.col).filter((x) => x !== 'due_date');
   out.push(`CREATE VIEW valley.v_invoice AS
-    SELECT i.id, i.create_date, i.write_date, i.synced_at, ${inv.map((x) => `i.${x}`).join(', ')},
-      coalesce(i.due_date, (SELECT min(ml.maturity_date) FROM valley.move_line ml WHERE ml.move_id = i.move_id AND i.move_id IS NOT NULL), i.invoice_date) AS due_date,
-      i.due_date AS fulfil_due_date,
-      CASE WHEN i.type LIKE 'out%' THEN 'out' ELSE 'in' END AS side,
-      CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END AS sign,
-      (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.untaxed_amount, 0) AS net_untaxed,
-      (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.total_amount, 0) AS net_total,
-      (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END)
-        * CASE WHEN i.amount_to_pay IS NOT NULL THEN i.amount_to_pay WHEN i.state = 'posted' THEN coalesce(i.total_amount, 0) ELSE 0 END AS net_to_pay,
-      (i.amount_to_pay IS NULL AND i.state = 'posted') AS to_pay_estimated
-    FROM valley.invoice i WHERE ${inScope('i.company_id')}`);
+    SELECT x.*,
+      CASE x.to_pay_basis WHEN 'fulfil' THEN x.sign * x.fulfil_open WHEN 'ledger' THEN x.ledger_open
+        WHEN 'estimate' THEN x.sign * coalesce(x.total_amount, 0) ELSE 0 END AS net_to_pay,
+      (x.to_pay_basis = 'estimate') AS to_pay_estimated,
+      CASE WHEN x.to_pay_basis = 'unverified' THEN x.sign * coalesce(x.total_amount, 0) ELSE 0 END AS unverified_to_pay
+    FROM (
+      SELECT i.id, i.create_date, i.write_date, i.synced_at, ${inv.map((c) => `i.${c}`).join(', ')}, i.company_resolved, i.move_resolved,
+        coalesce(i.due_date, L.maturity, i.invoice_date) AS due_date,
+        i.due_date AS fulfil_due_date,
+        CASE WHEN i.type LIKE 'out%' THEN 'out' ELSE 'in' END AS side,
+        CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END AS sign,
+        (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.untaxed_amount, 0) AS net_untaxed,
+        (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.total_amount, 0) AS net_total,
+        coalesce(i.amount_to_pay, i.residual) AS fulfil_open,
+        CASE WHEN i.type LIKE 'out%' THEN 1 ELSE -1 END * coalesce(L.open_debit, 0) AS ledger_open,
+        CASE
+          WHEN i.state IN ('draft', 'paid', 'cancel', 'cancelled') THEN 'closed'
+          WHEN coalesce(i.amount_to_pay, i.residual) IS NOT NULL THEN 'fulfil'
+          WHEN L.n > 0 THEN 'ledger'
+          WHEN i.state <> 'posted' THEN 'closed'
+          WHEN i.invoice_date >= (now() AT TIME ZONE 'America/New_York')::date - 365 THEN 'estimate'
+          ELSE 'unverified' END AS to_pay_basis
+      FROM valley.invoice i
+      LEFT JOIN LATERAL (
+        SELECT count(*) FILTER (WHERE a.kind IN ('receivable', 'payable') OR t.receivable OR t.payable OR ml.maturity_date IS NOT NULL) AS n,
+          sum(coalesce(ml.debit, 0) - coalesce(ml.credit, 0)) FILTER (WHERE ml.reconciliation_id IS NULL
+            AND (a.kind IN ('receivable', 'payable') OR t.receivable OR t.payable OR ml.maturity_date IS NOT NULL)) AS open_debit,
+          min(ml.maturity_date) AS maturity
+        FROM valley.move_line ml LEFT JOIN valley.account a ON a.id = ml.account_id LEFT JOIN valley.account_type t ON t.id = a.type_id
+        WHERE ml.move_id = coalesce(i.move_id, i.move_resolved)) L ON true
+      WHERE ${inScope(co('i'))}
+    ) x`);
   out.push(`CREATE VIEW valley.v_invoice_line AS
     SELECT l.*, i.side, i.party_id, i.invoice_date, i.state AS invoice_state,
       i.sign * coalesce(l.amount, 0) AS net_amount, i.sign * coalesce(l.quantity, 0) AS net_quantity

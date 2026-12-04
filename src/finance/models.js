@@ -120,7 +120,7 @@ export const MODELS = [
       c('accounting_date', 'date'), c('due_date', 'date'), c('state', 'text'), c('currency_id', 'int', 'currency'),
       c('untaxed_amount', 'num'), c('tax_amount', 'num'), c('total_amount', 'num'), c('amount_to_pay', 'num'),
       // Probed: instances differ in which open-amount and due-date fields they expose (missing ones are skipped).
-      c('amount_to_pay_today', 'num'), c('balance', 'num'), c('payment_term_date', 'date'),
+      c('amount_to_pay_today', 'num'), c('balance', 'num'), c('residual', 'num'), c('untaxed_amount_to_pay', 'num'), c('payment_term_date', 'date'),
       c('move_id', 'int', 'move'), c('company_id', 'int', 'company')],
     backfill: (from) => [['OR', ['invoice_date', '>=', d(from)], ['state', 'in', OPEN_INVOICE]]],
     reconcile: { field: 'invoice_date', column: 'invoice_date' },
