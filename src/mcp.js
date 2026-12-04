@@ -15,13 +15,17 @@ function instructions(acct) {
     return [
       `You are ${user.agent_name || user.name}, with read-only access to Valley Food Storage's business data (finance, sales, inventory, purchasing, customers), synced from Fulfil, Valley's system of record.`,
       'Every tool here is read-only. Chef LMT corporate finance is in QuickBooks and is not part of this data.',
-      'Start with valley_overview for headline numbers; use valley_customers to find a customer_id before valley_customer or valley_sales with customer_id.',
+      'Start with valley_overview for headline numbers; use valley_customers / valley_suppliers to find ids before the tools that take customer_id, supplier_id or party_id.',
+      'For individual documents use valley_orders, valley_invoices (customer or supplier side) and valley_purchase_orders; give a number to get its lines. valley_dashboard_page returns everything a Valley dashboard page shows.',
       'Each answer says when the data last synced (data_synced_at); mention it when freshness matters, and check valley_data_status if figures look incomplete.',
+      'When account_mapping.estimate is true, cash, balance-sheet, ledger, income-statement (margin, net income), cash-forecast and month-end receivables/payables figures rest on guessed account categories: call them "Estimate - account mapping not confirmed" when you report them. Invoice-based figures (sales, open invoices, aging) are exact.',
+      'Inventory value and on-hand are company totals counted once; when per_warehouse.per_warehouse_available is false, say a per-warehouse breakdown is not available rather than splitting the total.',
       'This is private company data: share it only with the person who asked you, and never paste it into public places.',
     ].join('\n');
   }
   const valley = hasFinance(user)
-    ? ['Valley Food Storage data (finance, sales, inventory, purchasing, customers from Fulfil) is available through the read-only valley_* tools; Chef LMT corporate finance is in QuickBooks, not here.']
+    ? ['Valley Food Storage data (finance, sales, inventory, purchasing, customers from Fulfil) is available through the read-only valley_* tools; Chef LMT corporate finance is in QuickBooks, not here.',
+      'When a Valley answer has account_mapping.estimate true, label its cash, balance-sheet, ledger, margin/net income, cash-forecast and month-end AR/AP figures "Estimate - account mapping not confirmed".']
     : [];
   return [
     `You are ${user.agent_name}, ${user.name}'s personal agent at Chef LMT Foods, working from their personal and business dashboard.`,

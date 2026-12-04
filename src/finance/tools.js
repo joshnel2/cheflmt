@@ -3,6 +3,8 @@
 import * as q from './queries.js';
 import * as an from './analysis.js';
 import { exceptions } from './exceptions.js';
+import * as rec from './records.js';
+import { page, SECTIONS } from './pages.js';
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const date = (d) => ({ type: 'string', description: `${d} (YYYY-MM-DD). Defaults to the last five months through today.` });
@@ -61,7 +63,7 @@ export const FINANCE_TOOLS = [
   },
   {
     name: 'valley_inventory',
-    description: `Inventory for ${V} from the latest nightly snapshot: value by warehouse, top products by value with days of supply. Search by SKU or product name.`,
+    description: `Inventory for ${V} from the latest nightly snapshot: company total value and quantity (counted once), value by warehouse when Fulfil reports real per-warehouse stock (per_warehouse says whether it does), top products by value with days of supply. Search by SKU or product name.`,
     input_schema: obj({ query: { type: 'string', description: 'SKU or product name contains…' }, location_id: int('Only this warehouse.'), limit: int('Products to list (default 20).') }),
     run: (u, a) => q.inventory(a),
   },
@@ -112,5 +114,58 @@ export const FINANCE_TOOLS = [
     description: `What needs attention at ${V} right now: overdue customers, bills due beyond cash, shipped-not-invoiced orders, late supplier shipments, margin drops, budget overruns, slow stock, a negative cash forecast, stale data.`,
     input_schema: obj({ limit: int('Max items (default 12).') }),
     run: async (u, a) => { await q.ready(); return { ...(await q.meta()), ...(await exceptions({ limit: q.lim(a.limit, 12, 50) })) }; },
+  },
+  {
+    name: 'valley_orders',
+    description: `${V} sales orders as records: number, customer, customer reference, date, state, shipping and invoicing state, amounts. Filter by status (open, booked, all), customer, product or dates; give a number to get that order with its lines.`,
+    input_schema: obj({
+      status: { type: 'string', enum: ['open', 'booked', 'all'], description: 'Default all (open orders ignore the date window unless one is given).' },
+      number: { type: 'string', description: 'Exact order number, e.g. SO1234. Returns its lines.' },
+      customer_id: int('Only this customer (id from valley_customers).'),
+      product_id: int('Only orders containing this product.'),
+      from: date('Order date from'), to: date('Order date to'), limit: int('Max orders (default 25, max 200).'),
+    }),
+    run: (u, a) => rec.orders(a),
+  },
+  {
+    name: 'valley_invoices',
+    description: `${V} invoices as records: customer invoices (receivables) or supplier bills (payables), with dates, due date, days past due, totals and open amount. Filter by status (open, posted, all), party, overdue or dates; give a number to get that invoice with its lines.`,
+    input_schema: obj({
+      side: { type: 'string', enum: ['customer', 'supplier'], description: 'customer = owed to Valley (default); supplier = bills Valley owes.' },
+      status: { type: 'string', enum: ['open', 'posted', 'all'], description: 'Default open (not fully paid).' },
+      number: { type: 'string', description: 'Exact invoice number. Returns its lines.' },
+      party_id: int('Only this customer or supplier (customer_id from valley_customers, supplier_id from valley_suppliers).'),
+      overdue_only: { type: 'boolean', description: 'Only invoices past their due date.' },
+      from: date('Invoice date from'), to: date('Invoice date to'), limit: int('Max invoices (default 25, max 200).'),
+    }),
+    run: (u, a) => rec.invoices(a),
+  },
+  {
+    name: 'valley_purchase_orders',
+    description: `${V} purchase orders as records: number, supplier, date, state, receiving and invoicing state, amounts. Filter by status (open, all), supplier, product or dates; give a number to get that PO with its lines and delivery dates.`,
+    input_schema: obj({
+      status: { type: 'string', enum: ['open', 'all'], description: 'Default all (open POs ignore the date window unless one is given).' },
+      number: { type: 'string', description: 'Exact PO number. Returns its lines.' },
+      supplier_id: int('Only this supplier (id from valley_suppliers).'),
+      product_id: int('Only POs containing this product.'),
+      from: date('PO date from'), to: date('PO date to'), limit: int('Max POs (default 25, max 200).'),
+    }),
+    run: (u, a) => rec.purchaseOrders(a),
+  },
+  {
+    name: 'valley_suppliers',
+    description: `Find ${V} suppliers by name, or list the top suppliers: purchases ordered in the period, open payable, last PO date. Returns supplier_id for the other tools.`,
+    input_schema: obj({ query: { type: 'string', description: 'Name contains… (omit for the top suppliers).' }, from: date('Start date'), to: date('End date'), limit: int('Max suppliers (default 20).') }),
+    run: (u, a) => rec.suppliers(a),
+  },
+  {
+    name: 'valley_dashboard_page',
+    description: `Everything one Valley dashboard page shows, as data: ${SECTIONS.join(', ')}. Includes what the single-purpose tools leave out (collections list, shipped-not-invoiced, payables schedule, month-end balances, inventory turns and slow movers, purchase price changes, reconciliation).`,
+    input_schema: obj({
+      section: { type: 'string', enum: SECTIONS, description: 'Which page.' },
+      from: date('Start date'), to: date('End date'),
+      other_weekly: { type: 'number', description: 'cash only: weekly spending with no bill in Fulfil.' },
+    }, ['section']),
+    run: (u, a) => page(a.section, { from: a.from, to: a.to, ...(a.other_weekly !== undefined && a.other_weekly !== null ? { other_weekly: String(a.other_weekly) } : {}) }),
   },
 ].map((t) => ({ ...t, readOnly: true, finance: true }));

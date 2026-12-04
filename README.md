@@ -44,9 +44,13 @@ The server syncs Valley's Fulfil data into a Postgres schema called `valley` (`s
 
 **My dashboard** (`/my`): headline numbers (meetings, priority mail, reminders, approvals, plus Valley revenue, cash, receivables and bills due for finance users), a card per key account (Steven: Nathan's, Smithfield, Monogram, Fillo Factory) with the latest account note and recent mentions, "Needs <name>" (the Valley exceptions in `src/finance/exceptions.js`, thresholds at the top of that file), the 13-week cash outlook and Valley's last five months. Key-account financials are in QuickBooks (Chef LMT), so a card shows Valley figures only when a Valley customer's name matches.
 
-**Account categories:** the statements, cash, COGS and forecast need to know which ledger accounts are cash, AR, revenue, COGS and so on. Until someone sets them in **Admin → Valley accounts**, each account is guessed from its Fulfil kind/type, name and number, and the pages say so.
+**Account categories:** the statements, cash, COGS and forecast need to know which ledger accounts are cash, AR, revenue, COGS and so on. Until someone sets them in **Admin → Valley accounts**, each account is guessed from its Fulfil kind/type, name and number. While any account in use is still a guess, the cash, balance-sheet, ledger, margin/net-income, cash-forecast and month-end AR/AP figures are labelled **Estimate - account mapping not confirmed** on `/valley`, `/my`, the dashboard and in every MCP answer (`account_mapping`). Invoice-based figures (sales, open invoices, aging) don't depend on the mapping.
 
-**MCP tools** (read-only): `valley_overview`, `valley_sales`, `valley_open_orders`, `valley_receivables`, `valley_payables`, `valley_purchasing`, `valley_inventory`, `valley_customers`, `valley_customer`, `valley_ledger`, `valley_margin`, `valley_cash_forecast`, `valley_budget`, `valley_statements`, `valley_needs_attention`, `valley_data_status`.
+**Inventory** is counted once for the company. The nightly snapshot asks Fulfil for each warehouse; when every warehouse comes back with identical stock (Fulfil ignoring the location filter), the per-warehouse breakdown is shown as not available instead of being added up (`per_warehouse` in the API, views `valley.v_inventory_company` and `valley.v_inventory_status`).
+
+**Budget vs actual** shows "No budget entered in Fulfil yet" until a budget with amounts covers today.
+
+**MCP tools** (read-only): `valley_overview`, `valley_sales`, `valley_open_orders`, `valley_receivables`, `valley_payables`, `valley_purchasing`, `valley_inventory`, `valley_customers`, `valley_customer`, `valley_ledger`, `valley_margin`, `valley_cash_forecast`, `valley_budget`, `valley_statements`, `valley_needs_attention`, `valley_data_status`, plus records: `valley_orders`, `valley_invoices` (customer or supplier side), `valley_purchase_orders`, `valley_suppliers` (a number returns the document with its lines), and `valley_dashboard_page` (everything a `/valley` page shows).
 
 ### Read-only agents (Fred, Valley Agent)
 

@@ -324,6 +324,47 @@ test('access: agent accounts see only Valley tools; people need the finance perm
   const vtok = (await V.req('POST', '/api/mcp-tokens', { body: { name: 'Valley Agent' } })).data.token;
   assert.equal((await callTool(vtok, 'valley_customers', { query: 'smith' })).data.customers[0].name, 'Smithfield Provisions');
 
+  // Full read access for agents: every tool listed is a read-only Valley tool, and each answers with the sync time
+  // and the account-mapping status (so estimates can be labelled).
+  const tools = (await mcp(vtok, 'tools/list')).result.tools;
+  assert.ok(tools.every((t) => t.annotations.readOnlyHint === true && t.annotations.destructiveHint === false));
+  for (const t of ['valley_orders', 'valley_invoices', 'valley_purchase_orders', 'valley_suppliers', 'valley_dashboard_page', 'valley_inventory', 'valley_cash_forecast', 'valley_margin', 'valley_purchasing']) {
+    assert.ok(tools.some((x) => x.name === t), `agents see ${t}`);
+  }
+  const noArgs = { valley_customer: { customer_id: 10 }, valley_dashboard_page: { section: 'overview' } };
+  for (const t of tools) {
+    const r = await callTool(vtok, t.name, noArgs[t.name] || {});
+    assert.equal(r.error, null, `${t.name}: ${r.error}`);
+    assert.ok('data_synced_at' in r.data && r.data.account_mapping && typeof r.data.account_mapping.estimate === 'boolean', `${t.name} carries sync time and account_mapping`);
+  }
+  const so = (await callTool(vtok, 'valley_orders', { number: 'so1000' })).data;
+  assert.equal(so.orders.length, 1);
+  assert.equal(so.orders[0].customer, 'Smithfield Provisions');
+  assert.equal(so.orders[0].customer_reference, 'PO-SMITH-77');
+  assert.deepEqual(so.orders[0].lines.map((l) => [l.sku, l.quantity, l.amount, l.description]), [['VFS-72HR', 10, 600, 'Kits for Smithfield']]);
+  const openSo = (await callTool(vtok, 'valley_orders', { status: 'open' })).data;
+  assert.deepEqual(openSo.orders.map((o) => o.number).sort(), ['SO1001', 'SO901']);
+  assert.deepEqual((await callTool(vtok, 'valley_orders', { customer_id: 10, from: FROM, to: today })).data.orders.map((o) => o.number), ['SO1000']);
+  const ar = (await callTool(vtok, 'valley_invoices', {})).data;
+  assert.equal(ar.open_total, 600);
+  assert.equal(ar.invoices[0].number, 'INV5000');
+  assert.ok(ar.invoices[0].days_past_due >= 99);
+  const cn = (await callTool(vtok, 'valley_invoices', { status: 'all', number: 'CN5001' })).data.invoices[0];
+  assert.equal(cn.credit_note, true);
+  assert.equal(cn.total, -50);
+  assert.equal(cn.lines[0].amount, -50);
+  const ap = (await callTool(vtok, 'valley_invoices', { side: 'supplier' })).data;
+  assert.deepEqual(ap.invoices.map((i) => [i.number, i.supplier, i.open]), [['BILL5002', 'Bulk Grain Supplier', 300]]);
+  const po = (await callTool(vtok, 'valley_purchase_orders', { number: 'PO7000' })).data.purchase_orders[0];
+  assert.equal(po.supplier, 'Bulk Grain Supplier');
+  assert.equal(po.lines[0].quantity, 20);
+  const sup = (await callTool(vtok, 'valley_suppliers', { query: 'grain' })).data.suppliers;
+  assert.deepEqual(sup.map((s) => [s.supplier_id, s.open_payable]), [[12, 300]]);
+  assert.match((await callTool(vtok, 'valley_invoices', { side: 'both' })).error, /side must be one of/);
+  assert.match((await callTool(vtok, 'valley_dashboard_page', { section: 'admin' })).error, /section must be one of/);
+  const vinit = (await mcp(vtok, 'initialize', { protocolVersion: '2025-06-18' })).result;
+  assert.match(vinit.instructions, /Estimate - account mapping not confirmed/);
+
   // A person without finance sees no Valley tools until an admin grants it.
   const P = new Client();
   await P.login('plain');
