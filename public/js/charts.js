@@ -86,6 +86,28 @@ function showTip(evt, title, rows) {
 }
 function hideTip() { if (tip) tip.classList.add('hidden'); }
 
+// Bind a plot's hover logic to both mouse and touch. On touch, a tap shows the tooltip and dragging
+// moves it along the chart; vertical swipes still scroll the page (CSS touch-action: pan-y on .plot).
+function pointable(plot, move, leave) {
+  plot.addEventListener('mousemove', move);
+  plot.addEventListener('mouseleave', leave);
+  let active = false;
+  plot.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    try { e.target.releasePointerCapture?.(e.pointerId); } catch { /* no capture */ }
+    active = true;
+    move(e);
+  });
+  plot.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse' || !active) return;
+    move(e);
+    e.preventDefault();
+  });
+  const end = (e) => { if (e.pointerType === 'mouse') return; active = false; leave(e); };
+  plot.addEventListener('pointerup', end);
+  plot.addEventListener('pointercancel', end);
+}
+
 // Figure frame: title, optional legend, a Chart/Table toggle, then the plot (re-drawn on resize).
 // badge: a short caveat shown beside the title (e.g. "Estimate - account mapping not confirmed").
 function frame(el, { title, note, badge, series = [], table, draw }) {
@@ -181,13 +203,12 @@ export function columns(el, { title, note, badge, categories, series, format = (
         ${yAxis(ticks, y, x0, x1, format)}${bars}${xLabels(categories, cx, height - 8, w)}</svg>`;
     },
   });
-  plot.addEventListener('mousemove', (e) => {
+  pointable(plot, (e) => {
     const h = e.target.closest('.hit');
     if (!h) return hideTip();
     const i = Number(h.dataset.i);
     showTip(e, fmtPeriod(categories[i]), series.map((s) => ({ slot: s.slot, name: s.name, value: tipFormat(s.values[i]) })));
-  });
-  plot.addEventListener('mouseleave', hideTip);
+  }, hideTip);
 }
 
 // ---------------------------------------------------------------- lines (time on x, 1–3 series), crosshair tooltip
@@ -236,7 +257,7 @@ export function lines(el, { title, note, badge, categories, series, format = (v)
         <rect class="hit" x="${x0 - 10}" y="${y0}" width="${x1 - x0 + 20}" height="${y1 - y0}"/></svg>`;
     },
   });
-  plot.addEventListener('mousemove', (e) => {
+  pointable(plot, (e) => {
     const svg = plot.querySelector('svg');
     if (!svg || !geom || !e.target.closest('.hit')) return;
     const r = svg.getBoundingClientRect();
@@ -261,8 +282,7 @@ export function lines(el, { title, note, badge, categories, series, format = (v)
       if (pt) m.setAttribute('cy', pt[1]);
     });
     showTip(e, fmtPeriod(categories[i]), series.map((s) => ({ slot: s.slot, name: s.name, value: tipFormat(s.values[i]) })));
-  });
-  plot.addEventListener('mouseleave', () => {
+  }, () => {
     hideTip();
     plot.querySelector('.cross')?.classList.add('hidden');
   });
@@ -296,13 +316,12 @@ export function hbars(el, { title, note, badge, rows, format = (v) => fmtMoney(v
       return `<svg class="chart" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(title)}">${body}</svg>`;
     },
   });
-  plot.addEventListener('mousemove', (e) => {
+  pointable(plot, (e) => {
     const hEl = e.target.closest('.hit');
     if (!hEl) return hideTip();
     const r = rows[Number(hEl.dataset.i)];
     showTip(e, String(r.label), [{ name: 'Amount', value: format(r.value) }, ...(r.sub ? [{ name: '', value: r.sub }] : [])]);
-  });
-  plot.addEventListener('mouseleave', hideTip);
+  }, hideTip);
 }
 
 // ---------------------------------------------------------------- stat tiles

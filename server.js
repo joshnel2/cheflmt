@@ -7,7 +7,7 @@ import { handle } from './src/router.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = path.resolve('public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 const DYNAMIC = /^\/(api\/|mcp$|oauth\/|\.well-known\/)/;
 
 http.createServer(async (req, res) => {

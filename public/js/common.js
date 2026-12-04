@@ -118,25 +118,53 @@ export function md(text) {
   return out.join('');
 }
 
+// Small stroke icons for the bottom tab bar (24x24, inherit currentColor).
+const TAB_ICON = {
+  home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v9h14v-9"/>',
+  my: '<circle cx="12" cy="8" r="3.4"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/>',
+  valley: '<path d="M4 20V10M10 20V5M16 20v-8M22 20H2"/>',
+  connect: '<path d="M9 15 15 9"/><path d="M8 11 6.2 12.8a3.3 3.3 0 0 0 4.7 4.7L12.7 15.7"/><path d="M16 13l1.8-1.8a3.3 3.3 0 0 0-4.7-4.7L11.3 8.3"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M4.2 7l2.6 1.5M17.2 15.5 19.8 17M4.2 17l2.6-1.5M17.2 8.5 19.8 7"/>',
+  admin: '<path d="M12 3l7 3v5c0 4.3-2.9 7.5-7 9-4.1-1.5-7-4.7-7-9V6z"/>',
+};
+const tabIcon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">${TAB_ICON[name]}</svg>`;
+
 export function topbar(active) {
   const me = state.me;
-  const admin = me.user.role === 'admin' ? `<a href="/admin" class="${active === 'admin' ? 'on' : ''}">Admin</a>` : '';
+  const person = me.user.kind !== 'agent';
+  const admin = me.user.role === 'admin';
+  const finance = me.user.finance;
+  // [href, key, label, short, icon, show]
+  const items = [
+    ['/', 'home', 'Dashboard', 'Home', 'home', true],
+    ['/my', 'my', 'My dashboard', 'Mine', 'my', person],
+    ['/valley', 'valley', 'Valley', 'Valley', 'valley', finance && person],
+    ['/connect', 'connect', 'Connect', 'Connect', 'connect', person],
+    ['/settings', 'settings', 'Settings', 'Settings', 'settings', true],
+    ['/admin', 'admin', 'Admin', 'Admin', 'admin', admin],
+  ].filter((i) => i[5]);
+
   const el = document.createElement('header');
   el.className = 'topbar';
   el.innerHTML = `
     <a class="brand" href="/"><span class="brand-mark">LMT</span><span class="brand-text"><strong>Dashboard</strong><small>${esc(me.org.name)}</small></span></a>
     <nav>
-      <a href="/" class="${active === 'home' ? 'on' : ''}">Dashboard</a>
-      ${me.user.kind === 'agent' ? '' : `<a href="/my" class="${active === 'my' ? 'on' : ''}">My dashboard</a>`}
-      ${me.user.finance && me.user.kind !== 'agent' ? `<a href="/valley" class="${active === 'valley' ? 'on' : ''}">Valley</a>` : ''}
-      ${me.user.kind === 'agent' ? '' : `<a href="/connect" class="${active === 'connect' ? 'on' : ''}">Connect</a>`}
-      <a href="/settings" class="${active === 'settings' ? 'on' : ''}">Settings</a>
-      ${admin}
+      ${items.map(([href, key, label]) => `<a href="${href}" class="${active === key ? 'on' : ''}">${esc(label)}</a>`).join('')}
     </nav>
     <div class="who"><span class="avatar" aria-hidden="true">${esc(me.user.name.split(' ').map((p) => p[0]).join('').slice(0, 2))}</span>
       <span class="who-name">${esc(me.user.name)}</span>
       <button class="btn ghost small" id="signout">Sign out</button></div>`;
   document.body.prepend(el);
+
+  // Bottom tab bar for phones (CSS shows it only at narrow widths).
+  const tabs = document.createElement('nav');
+  tabs.className = 'tabbar';
+  tabs.setAttribute('aria-label', 'Primary');
+  tabs.innerHTML = items.map(([href, key, , short, icon]) =>
+    `<a href="${href}" class="${active === key ? 'on' : ''}"${active === key ? ' aria-current="page"' : ''}>${tabIcon(icon)}<span>${esc(short)}</span></a>`).join('');
+  document.body.appendChild(tabs);
+  document.body.classList.add('has-tabbar');
+
   $('#signout').addEventListener('click', async () => {
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     location.href = '/login';
