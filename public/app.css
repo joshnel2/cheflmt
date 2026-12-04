@@ -462,7 +462,9 @@ table.data tr.low td { background: color-mix(in srgb, var(--danger-soft) 60%, tr
 .empty-state p + p { margin-top: 10px; }
 .est { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--gold-soft); color: var(--gold); white-space: nowrap; vertical-align: middle; }
 .est::before { content: "≈"; font-weight: 700; }
-.tile .est { margin-top: 6px; }
+.tile .est { margin-top: 6px; white-space: normal; line-height: 1.3; border-radius: 10px; max-width: 100%; }
+.fig-head { flex-wrap: wrap; }
+.fig-head .est { white-space: normal; border-radius: 10px; }
 .table-wrap { overflow-x: auto; }
 .exceptions .chip { margin-top: 2px; }
 .acct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }

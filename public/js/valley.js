@@ -265,7 +265,7 @@ const VIEWS = {
           { label: 'Days on hand', value: x.days_on_hand === null ? '—' : `${x.days_on_hand}` },
           { label: 'No sales in 90 days', value: money(x.slow_mover_value), tone: x.slow_mover_value > 0 ? 'warn' : '' },
         ])}
-        <div class="vgrid">${perWh ? fig('c-wh') : panel(`${h2('By warehouse')}<p class="na"><strong>Not available.</strong> ${esc(d.per_warehouse.note || '')}</p>`)}${fig('c-trend')}
+        <div class="vgrid">${perWh ? fig('c-wh') : panel(`${h2('By warehouse')}<p class="na">${esc(d.per_warehouse.note || 'Per-warehouse stock not available.')}</p>`)}${fig('c-trend')}
           ${panel(`${h2('Top products by value')}${table(d.top_products_by_value, [{ key: 'sku', label: 'SKU' }, { key: 'product', label: 'Product' }, { key: 'on_hand', label: 'On hand', num: true, fmt: fmtNum },
             { key: 'unit_cost', label: 'Unit cost', num: true, fmt: moneyC }, { key: 'value', label: 'Value', num: true, fmt: money }, { key: 'sold_last_30_days', label: 'Sold 30d', num: true, fmt: fmtNum },
             { key: 'days_of_supply', label: 'Days supply', num: true, fmt: (v) => (v === null ? '—' : v) }])}`, 'wide')}
