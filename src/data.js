@@ -138,7 +138,7 @@ export async function calendar(acct, { from, to } = {}) {
     .filter((x) => live(x) && ['event', 'meeting', 'travel'].includes(x.kind) && x.starts_at && !['cancelled', 'declined'].includes(x.status))
     .filter((x) => ms(x.starts_at) < end.getTime() && (ms(x.ends_at) || ms(x.starts_at) + 30 * 60e3) > start.getTime())
     .sort((a, b) => ms(a.starts_at) - ms(b.starts_at)).slice(0, 300)
-    .map((x) => ({ id: x.id, title: x.title, starts_at: x.starts_at, ends_at: x.ends_at, scope: x.scope, status: x.status, source: sourceOf(acct, x.connector), location: x.data?.location || null, all_day: truthy(x.data?.all_day), attendees: x.data?.attendees || null, family_member: x.data?.family_member || null, conflicts_with: [] }));
+    .map((x) => ({ id: x.id, title: x.title, starts_at: x.starts_at, ends_at: x.ends_at, scope: x.scope, status: x.status, source: sourceOf(acct, x.connector), calendar_name: x.data?.calendar_name || null, location: x.data?.location || null, all_day: truthy(x.data?.all_day), attendees: x.data?.attendees || null, family_member: x.data?.family_member || null, conflicts_with: [] }));
   const timed = events.filter((e) => !e.all_day);
   for (let a = 0; a < timed.length; a++) {
     const aEnd = ms(timed[a].ends_at) || ms(timed[a].starts_at) + 30 * 60e3;
@@ -160,7 +160,8 @@ export async function listTodos(acct, { includeDone = false, limit = 50 } = {}) 
     .slice(0, lim(limit, 50, 200))
     .map((t) => {
       const i = t.item_id ? d.items.find((x) => x.id === t.item_id) : null;
-      return { ...t, from_title: i ? i.title : null, from_kind: i ? i.kind : null };
+      const { synced, ...row } = t;
+      return { ...row, scope: t.scope || 'work', from_title: i ? i.title : null, from_kind: i ? i.kind : null, source_label: t.connector || i?.connector ? sourceOf(acct, t.connector || i.connector) : null };
     });
 }
 
@@ -274,10 +275,10 @@ export async function family(acct) {
   return d.items
     .filter((x) => live(x) && x.scope === 'personal' && ['event', 'travel', 'note', 'reminder', 'home'].includes(x.kind) && ms(x.ends_at || x.starts_at || x.occurred_at || x.created_at) > cutoff)
     .sort((a, b) => ms(a.starts_at || a.occurred_at) - ms(b.starts_at || b.occurred_at)).slice(0, 25)
-    .map((x) => ({ id: x.id, kind: x.kind, title: x.title, starts_at: x.starts_at, ends_at: x.ends_at, occurred_at: x.occurred_at, source: sourceOf(acct, x.connector), family_member: x.data?.family_member || null, category: x.data?.category || null, summary: clip(x.body, 200) }));
+    .map((x) => ({ id: x.id, kind: x.kind, title: x.title, starts_at: x.starts_at, ends_at: x.ends_at, occurred_at: x.occurred_at, scope: x.scope, source: sourceOf(acct, x.connector), calendar_name: x.data?.calendar_name || null, family_member: x.data?.family_member || null, category: x.data?.category || null, summary: clip(x.body, 200) }));
 }
 
-const MESSAGE_KINDS = ['email', 'message', 'voicemail'];
+const MESSAGE_KINDS = ['email', 'message', 'voicemail', 'linkedin'];
 export async function messages(acct, { kind, scope, unread, limit = 40 } = {}) {
   const d = await load(acct);
   const kinds = kind && MESSAGE_KINDS.includes(kind) ? [kind] : MESSAGE_KINDS;
@@ -288,30 +289,39 @@ export async function messages(acct, { kind, scope, unread, limit = 40 } = {}) {
     .map((x) => ({
       id: x.id, kind: x.kind, title: x.title, author: x.author, scope: x.scope, occurred_at: x.occurred_at, source: sourceOf(acct, x.connector), preview: clip(x.body, 240),
       direction: x.data?.direction || 'in', unread: truthy(x.data?.unread), channel: x.data?.channel || null, from_email: x.data?.from_email || null, to: x.data?.to || null,
+      thread_id: x.data?.thread_id || null, from_handle: x.data?.from_handle || null, is_group: truthy(x.data?.is_group), service: x.data?.service || null,
       flag_id: flagged.get(x.id)?.id || null, flag_summary: flagged.get(x.id)?.summary || null, vip: isVip(acct, x),
     }));
 }
 
-export async function contacts(acct, { query, limit = 100 } = {}) {
+// Archived contacts are hidden unless include_archived is set (they are never deleted).
+export async function contacts(acct, { query, limit = 100, include_archived = false } = {}) {
   const d = await load(acct);
   const ql = query ? String(query).toLowerCase() : null;
+  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+  const emailsOf = (x) => [...new Set([...list(x.data?.email), ...list(x.data?.emails)].map(String))];
+  const phonesOf = (x) => [...new Set([...list(x.data?.phone), ...list(x.data?.phones)].map(String))];
   return d.items
-    .filter((x) => live(x) && x.kind === 'contact' && (!ql || [x.title, x.data?.email, x.data?.company].some((v) => v && String(v).toLowerCase().includes(ql))))
+    .filter((x) => (include_archived || live(x)) && x.kind === 'contact' && (!ql || [x.title, ...emailsOf(x), x.data?.company, x.data?.group].some((v) => v && String(v).toLowerCase().includes(ql))))
     .sort((a, b) => String(a.title).localeCompare(String(b.title))).slice(0, lim(limit, 100, 500))
-    .map((x) => ({ id: x.id, name: x.title, scope: x.scope, source: sourceOf(acct, x.connector), email: x.data?.email || null, phone: x.data?.phone || null, company: x.data?.company || null, tags: x.data?.tags || null, last_interaction_at: x.data?.last_interaction_at || null }));
+    .map((x) => {
+      const emails = emailsOf(x);
+      const phones = phonesOf(x);
+      return { id: x.id, name: x.title, scope: x.scope, source: sourceOf(acct, x.connector), email: emails[0] || null, emails, phone: phones[0] || null, phones, company: x.data?.company || null, group: x.data?.group || null, tags: x.data?.tags || null, last_interaction_at: x.data?.last_interaction_at || null, ...(x.archived_at ? { archived_at: x.archived_at } : {}) };
+    });
 }
 
 export async function listFiles(acct, limit = 30) {
   const d = await load(acct);
   return d.files.filter(live).sort((a, b) => ms(b.created_at) - ms(a.created_at)).slice(0, lim(limit, 30, 200))
-    .map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, extract_status: f.extract_status, created_at: f.created_at, source: sourceOf(acct, f.connector) }));
+    .map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, extract_status: f.extract_status, created_at: f.created_at, scope: f.scope || 'work', source: sourceOf(acct, f.connector) }));
 }
 
 export async function readFileText(acct, id, maxChars = 50000) {
   const d = await load(acct);
   const f = d.files.find((x) => x.id === Number(id) && live(x));
   if (!f) throw new HttpError(404, 'Not found.');
-  return { id: f.id, name: f.name, mime: f.mime, size: f.size, extract_status: f.extract_status, created_at: f.created_at, text: clip(f.text, maxChars) };
+  return { id: f.id, name: f.name, mime: f.mime, size: f.size, extract_status: f.extract_status, created_at: f.created_at, scope: f.scope || 'work', source: sourceOf(acct, f.connector), text: clip(f.text, maxChars) };
 }
 
 export async function inventory(acct) {
@@ -512,7 +522,7 @@ export async function decideApproval(acct, id, decision, actor = 'user') {
 // Claude reads Outlook/Teams/Gmail/Mac/etc. with its own connectors and saves what it finds here.
 export async function saveItems(acct, { source, source_label, scope, items }, actor = 'mcp') {
   const slug = String(source || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-  if (!slug) throw new HttpError(400, 'source is required, e.g. "outlook-work", "gmail", "mac-calendar", "imessage".');
+  if (!slug) throw new HttpError(400, 'source is required, e.g. "outlook-work", "gmail", "icloud-calendar", "imessage".');
   const { normalizeItems } = await import('./ingest.js');
   const { updateProfile } = await import('./accounts.js');
   const conn = (acct.user.connectors || []).find((c) => c.slug === slug);
@@ -566,7 +576,7 @@ export async function news(acct) {
   const d = await load(acct);
   return d.items.filter((x) => live(x) && x.kind === 'news')
     .sort((a, b) => ms(b.occurred_at || b.created_at) - ms(a.occurred_at || a.created_at)).slice(0, 25)
-    .map((x) => ({ id: x.id, title: x.title, summary: clip(x.body, 280), topic: x.data?.topic || null, url: x.data?.url || null, occurred_at: x.occurred_at, source: sourceOf(acct, x.connector) }));
+    .map((x) => ({ id: x.id, title: x.title, summary: clip(x.body, 280), topic: x.data?.topic || null, url: x.data?.url || null, occurred_at: x.occurred_at, scope: x.scope, source: sourceOf(acct, x.connector) }));
 }
 
 export async function pulse(acct) {

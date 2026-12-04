@@ -59,6 +59,41 @@ export function meetingTodos(d, firstName) {
   }
 }
 
+// Reminders from a source (Apple Reminders, a calendar) are mirrored onto the one to-do list, one to-do per reminder.
+// The source's later changes to the title or due date carry over; the person's own edits stay until the source
+// changes that field again. A reminder marked done or archived at the source closes or archives its to-do.
+const REMINDER_DONE = /^(done|complete|completed|closed)$/i;
+const reminderDue = (r) => {
+  const v = r.starts_at || r.data?.due_at || r.data?.due || null;
+  const t = v ? new Date(v) : null;
+  return t && !isNaN(t) ? t.toISOString() : null;
+};
+export function reminderTodos(d) {
+  let changed = 0;
+  for (const r of d.items) {
+    if (r.kind !== 'reminder') continue;
+    const done = REMINDER_DONE.test(String(r.status || '')) || r.data?.completed === true;
+    const title = String(r.title || 'Reminder').slice(0, 300);
+    const due = reminderDue(r);
+    const t = d.todos.find((x) => x.item_id === r.id && x.source === 'reminder');
+    if (!t) {
+      if (r.archived_at || done) continue;
+      d.todos.push({ id: nextId(d), title, notes: null, due_at: due, done_at: null, source: 'reminder', connector: r.connector || null, item_id: r.id, scope: r.scope === 'personal' ? 'personal' : 'work', archived_at: null, created_at: now(), synced: { title, due_at: due } });
+      changed++;
+      continue;
+    }
+    const was = JSON.stringify(t);
+    const synced = t.synced || {};
+    if (synced.title !== title) t.title = title;
+    if (synced.due_at !== due) t.due_at = due;
+    t.synced = { title, due_at: due };
+    if (done && !t.done_at) t.done_at = now();
+    if (r.archived_at && !t.archived_at) t.archived_at = now();
+    if (JSON.stringify(t) !== was) changed++;
+  }
+  return changed;
+}
+
 function applyNote(d, note, firstName) {
   switch (note.type) {
     case 'items': {
@@ -160,9 +195,11 @@ export async function change(acct, fn) {
     const { d, sha } = await readData(acct);
     const notes = await readInbox(acct);
     for (const n of notes) if (n.note) applyNote(d, n.note, first);
+    const mirrored = reminderTodos(d);
     const before = JSON.stringify(d);
     const result = await fn(d);
-    const dirty = notes.length || JSON.stringify(d) !== before;
+    reminderTodos(d);
+    const dirty = notes.length || mirrored || JSON.stringify(d) !== before;
     if (!dirty) return { data: d, result };
     try {
       await write(acct, d, sha);

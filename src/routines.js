@@ -24,9 +24,11 @@ export function routines(user) {
         `For each source below, read what is new or changed since the last sync (look back 2 hours; it is safe to re-save, external_id prevents duplicates) and save it with save_items, using the source id shown: ` +
         `Outlook email (outlook-work), Teams chats (teams), Outlook calendar (outlook-calendar), Gmail including forwarded Yahoo mail (gmail), Google Calendar (google-calendar), ` +
         `Claude Meetings summaries with action items (claude-meetings); ` +
-        `and if this computer is my Mac with the Claude app: Mac Calendar including iCloud and the shared Marlowe Family calendar (mac-calendar), Messages texts (imessage), Contacts (apple-contacts), ` +
+        `and if this computer is my Mac with the Claude app: Mac Calendar iCloud events (icloud-calendar) and the shared Marlowe Family calendar (marlowe-family-calendar), Messages texts (imessage), Contacts (apple-contacts), ` +
         `voicemail transcripts that arrive by email (voicemail), LinkedIn notification emails as kind linkedin (linkedin). ` +
-        `Use kind email/message/event/meeting/contact/metric, the source's own message or event id as external_id, data.direction "out" for mail I sent, data.unread, data.thread_id and data.from_email. Label personal sources scope personal. ` +
+        `Mail that Yahoo forwarded into Gmail is saved with source yahoo (not gmail), so it stays labeled as Yahoo. ` +
+        `Use kind email/message/event/meeting/contact/metric, the source's own message or event id as external_id, data.direction "out" for mail I sent, data.unread, data.thread_id and data.from_email; ` +
+        `events carry data.calendar_name, data.location, data.attendees and data.all_day; texts carry data.direction, data.thread_id, data.from_handle, data.is_group and data.service. Label personal sources scope personal. ` +
         `Then: list_untriaged_email; flag_email the ones that truly need ${first} (with a short draft reply), add_todo for clear asks (with item_id), mark_triaged the rest. ` +
         `Finally call take_approved_actions and carry out each approved action with my connectors (send the reply, book or move the meeting, junk or unsubscribe), then report_action_result. ${rules} ` +
         `Reply with one line: what you saved and flagged.`,
@@ -65,7 +67,8 @@ export function routines(user) {
       when: 'Every day at 6:30am',
       prompt:
         `Search the web for today's pork and beef prices, news on competitors and customers (Nathan's, Smithfield, Monogram, Fillo Factory), and food-industry headlines. ` +
-        `Save the 5-10 most relevant with save_items (source "news", kind news, title, body = 2-sentence summary, data.topic, data.url, external_id = the url).`,
+        `Save the 5-10 most relevant with save_items (source "news", kind news, title, body = 2-sentence summary, data.topic, data.url, external_id = the url). ` +
+        `A server job also saves headlines from public feeds on weekday mornings with the same source and external_id (the url), so re-saving a story improves its summary instead of duplicating it.`,
     },
     {
       id: 'weekly',

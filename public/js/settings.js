@@ -39,10 +39,10 @@ async function loadSources() {
   conn = await api('/api/connectors');
   $('#connectors').innerHTML = conn.connectors.length ? conn.connectors.map((c) => `<li><span class="dot ${esc(c.status)}" title="${esc(c.status)}"></span>
     <div class="main"><span class="title">${esc(c.label)}</span><div class="meta"><code>${esc(c.slug)}</code> <span class="chip ${c.scope}">${c.scope === 'personal' ? 'Personal' : 'Work'}</span>
-    <span>${Number(c.items).toLocaleString()} items</span> · <span>last push ${esc(ago(c.last_push_at))}</span>${c.last_error ? ` <span class="chip bad" title="${esc(c.last_error)}">error</span>` : ''}</div></div>
+    ${c.status === 'waiting' ? '<span class="chip warn">waiting for first push</span>' : `<span>${Number(c.items).toLocaleString()} items</span> · <span>last push ${esc(ago(c.last_push_at))}</span>`}${c.last_error ? ` <span class="chip bad" title="${esc(c.last_error)}">error</span>` : ''}</div></div>
     <button class="btn small ghost" data-pause="${c.id}" data-paused="${c.status === 'paused'}">${c.status === 'paused' ? 'Resume' : 'Pause'}</button></li>`).join('')
     : '<li class="muted">No sources yet. Add your first one below.</li>';
-  $('#k-sources').innerHTML = conn.connectors.map((c) => `<label><input type="checkbox" value="${c.id}"> ${esc(c.label)}</label>`).join('') || '<span class="muted small">Add a source first.</span>';
+  $('#k-sources').innerHTML = conn.connectors.map((c) => `<label><input type="checkbox" value="${c.id}"> ${esc(c.label)} <code class="small">${esc(c.slug)}</code></label>`).join('') || '<span class="muted small">Add a source first.</span>';
   const names = Object.fromEntries(conn.connectors.map((c) => [c.slug, c.label]));
   $('#keys').innerHTML = conn.keys.map((k) => `<li><div class="main"><span class="title">${esc(k.name)}</span>
     <div class="meta"><code>${esc(k.prefix)}…</code> <span>${(k.connectors || []).map((s) => esc(names[s] || s)).join(', ')}</span> · <span>used ${esc(ago(k.last_used_at))}</span>
@@ -52,9 +52,10 @@ async function loadSources() {
     <div class="meta"><span class="chip">${t.kind === 'oauth' ? 'Claude app' : 'Personal token'}</span> <span>created ${esc(ago(t.created_at))}</span> · <span>used ${esc(ago(t.last_used_at))}</span></div></div>
     <button class="btn small danger" data-revoke-token="${t.id}">Disconnect</button></li>`).join('');
   // "start from" picker: personal sources + company catalog
+  const have = new Set(conn.connectors.map((c) => c.slug));
   const opts = [
     '<option value="">Custom…</option>',
-    '<optgroup label="Personal &amp; communication">', ...conn.suggestions.map((s, i) => `<option value="s${i}">${esc(s.label)}</option>`), '</optgroup>',
+    '<optgroup label="Personal &amp; communication">', ...conn.suggestions.map((s, i) => (have.has(s.slug) ? `<option value="s${i}" disabled>${esc(s.label)} (added)</option>` : `<option value="s${i}">${esc(s.label)}</option>`)), '</optgroup>',
     '<optgroup label="Company systems (integration plan)">', ...conn.catalog.map((s, i) => `<option value="c${i}">${esc(s.name)} · ${esc(s.connection_path)}</option>`), '</optgroup>',
   ];
   $('#c-pick').innerHTML = opts.join('');

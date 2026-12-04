@@ -1,5 +1,6 @@
 // Every dynamic route. Used by the Vercel function (api/index.js) and the local server (server.js).
-import { HttpError, json, send, readJson, readRaw, MAX_UPLOAD } from './http.js';
+import { HttpError, json, send, readJson, readRaw, MAX_UPLOAD, redirect, setCookie, parseCookies, baseUrl } from './http.js';
+import * as sources from './sources.js';
 import {
   login, logout, sessionFromReq, requireSession, requireAdmin, requireAgent, createAgentKey, revokeAgentKey,
   issueToken, revokeToken, rateLimit, changePassword, updateProfile, publicUser, listProfiles, createUser,
@@ -7,7 +8,7 @@ import {
 } from './accounts.js';
 import * as data from './data.js';
 import { change, load, getFileBytes } from './store.js';
-import { pushItems, storeUpload, storeAgentFile, reportStatus, pendingActions, actionResult, agentApproval, agentBrief, KINDS } from './ingest.js';
+import { pushItems, storeUpload, storeAgentFile, reportStatus, pendingActions, actionResult, agentApproval, agentBrief, agentWhoami, connectorView, KINDS } from './ingest.js';
 import { openData, openAsOwner } from './crypto.js';
 import { storageMode } from './repo.js';
 import { WINDOWS } from './template.js';
@@ -55,7 +56,9 @@ on('POST', '/api/auth/logout', async (req, res) => {
 on('GET', '/api/me', async (req, res) => {
   const s = await sessionFromReq(req);
   if (!s) throw new HttpError(401, 'Please sign in.');
-  json(res, { user: publicUser(s.user), csrf: s.csrf, org: { name: 'Chef LMT Foods' }, windows: WINDOWS, claude_connected: (s.user.tokens || []).length > 0 });
+  // sources: status only (for the dashboard's "waiting for …" empty states). Agent logins have none.
+  const sources = s.user.kind === 'agent' ? [] : (s.user.connectors || []).map((c) => { const v = connectorView(c); return { slug: c.slug, label: c.label, scope: c.scope, status: v.status }; });
+  json(res, { user: publicUser(s.user), csrf: s.csrf, org: { name: 'Chef LMT Foods' }, windows: WINDOWS, sources, claude_connected: (s.user.tokens || []).length > 0 });
 });
 
 on('POST', '/api/password', async (req, res) => {
@@ -221,7 +224,7 @@ on('DELETE', '/api/files/(\\d+)', async (req, res, m) => {
 on('GET', '/api/connectors', async (req, res) => {
   const { user } = await requireSession(req);
   json(res, {
-    connectors: (user.connectors || []).map((c, i) => ({ id: i + 1, ...c, status: c.status === 'healthy' && c.last_push_at && Date.now() - new Date(c.last_push_at) > 48 * 3600e3 ? 'error' : c.status, last_error: c.last_error || (c.status === 'healthy' && c.last_push_at && Date.now() - new Date(c.last_push_at) > 48 * 3600e3 ? 'No data in 48 hours' : null), items: c.push_count || 0 })),
+    connectors: (user.connectors || []).map((c, i) => ({ id: i + 1, ...connectorView(c) })),
     keys: (user.agent_keys || []).map(({ hash, ...k }) => k),
     tokens: (user.tokens || []).map(({ hash, ...t }) => t),
     suggestions: PERSONAL_SOURCES,
@@ -268,6 +271,58 @@ on('DELETE', '/api/agent-keys/([A-Za-z0-9]+)', async (req, res, m) => {
   const { user } = await requireSession(req);
   await revokeAgentKey(user.username, m[1]);
   json(res, { ok: true });
+});
+
+// ------------------------------------------------------------------ Connect a source (/connect)
+// Signed-in people only (never agent logins or agent keys). Secrets go in, never out: responses carry status only.
+async function requireConnector(req) {
+  const acct = await requireSession(req);
+  requirePerson(acct.user);
+  return acct;
+}
+const PROVIDER_RE = '(apple|yahoo|google|microsoft)';
+on('GET', '/api/connect', async (req, res) => json(res, sources.connectPage((await requireConnector(req)).user)));
+on('POST', '/api/connect/(apple|yahoo)', async (req, res, m) => {
+  const { user } = await requireConnector(req);
+  rateLimit(`connect:${user.username}`, 10, 600);
+  json(res, await sources.savePassword(user, m[1], await readJson(req)), 201);
+});
+on('POST', `/api/connect/${PROVIDER_RE}/test`, async (req, res, m) => {
+  const { user } = await requireConnector(req);
+  rateLimit(`connect-test:${user.username}`, 20, 600);
+  json(res, await sources.testConnection(user, m[1]));
+});
+on('DELETE', `/api/connect/${PROVIDER_RE}`, async (req, res, m) => {
+  const { user } = await requireConnector(req);
+  json(res, await sources.disconnect(user, m[1]));
+});
+on('GET', '/api/connect/(google|microsoft)/start', async (req, res, m) => {
+  const { user } = await requireConnector(req);
+  let go;
+  try { go = sources.oauthStart(user, m[1], baseUrl(req)); } catch (e) { return redirect(res, `/connect?error=${e.status === 503 ? 'setup' : 'start'}&provider=${m[1]}`); }
+  setCookie(req, res, sources.STATE_COOKIE, go.nonce, 600);
+  redirect(res, go.url);
+});
+on('GET', '/api/connect/(google|microsoft)/callback', async (req, res, m) => {
+  const acct = await sessionFromReq(req);
+  if (!acct || acct.user.kind === 'agent') return redirect(res, '/login?next=/connect');
+  const nonce = parseCookies(req)[sources.STATE_COOKIE];
+  setCookie(req, res, sources.STATE_COOKIE, '', 0);
+  let dest;
+  try { dest = await sources.oauthCallback(acct.user, m[1], new URL(req.url, 'http://x').searchParams, nonce, baseUrl(req)); } catch { dest = `error=save&provider=${m[1]}`; }
+  redirect(res, `/connect?${dest}`);
+});
+on('POST', '/api/connect/imessage/keys', async (req, res) => {
+  const acct = await requireConnector(req);
+  rateLimit(`connect:${acct.user.username}`, 10, 600);
+  const b = await readJson(req);
+  const k = await sources.createMacKey(acct, b.device);
+  await change(acct, (d) => { d.agent_secrets[k.hash] = k.secret; });
+  json(res, { id: k.id, name: k.name, prefix: k.prefix, connectors: k.connectors, created_at: k.created_at, key: k.key }, 201);
+});
+on('DELETE', '/api/connect/imessage/keys/([A-Za-z0-9]+)', async (req, res, m) => {
+  const { user } = await requireConnector(req);
+  json(res, await sources.revokeMacKey(user, m[1]));
 });
 
 on('POST', '/api/mcp-tokens', async (req, res) => {
@@ -333,8 +388,7 @@ on('PATCH', '/api/admin/users/([a-z0-9._-]+)', async (req, res, m) => {
 
 // ------------------------------------------------------------------ agent push API (per-agent keys)
 on('GET', '/api/agent/whoami', async (req, res) => {
-  const a = await requireAgent(req);
-  json(res, { key: a.key.name, user: a.user.name, connectors: a.user.connectors.filter((c) => a.slugs.includes(c.slug)).map(({ slug, label, scope }) => ({ slug, label, scope })), kinds: KINDS });
+  json(res, agentWhoami(await requireAgent(req)));
 });
 on('POST', '/api/agent/items', async (req, res) => json(res, await pushItems(await requireAgent(req), await readJson(req))));
 on('POST', '/api/agent/files', async (req, res) => {
@@ -369,10 +423,19 @@ async function valleyRoute(res, fn, failure = 'The Valley sync hit an error; see
 
 // Vercel Cron calls these with "Authorization: Bearer $CRON_SECRET". They return no figures.
 const CRON_JOBS = { 'fulfil-sync': 'runSync', 'fulfil-nightly': 'runNightly', 'fulfil-weekly': 'runWeekly' };
-on('GET', '/api/cron/(fulfil-sync|fulfil-nightly|fulfil-weekly)', async (req, res, m) => {
+function requireCron(req) {
   const secret = process.env.CRON_SECRET || '';
   if (secret.length < 16) throw new HttpError(503, 'CRON_SECRET is not set.');
   if (!safeEqual(String(req.headers.authorization || ''), `Bearer ${secret}`)) throw new HttpError(401, 'Unauthorized.');
+}
+// Weekday-morning news (vercel.json "30 11 * * 1-5": 11:30 UTC = 6:30am Eastern in winter, 7:30am in summer).
+on('GET', '/api/cron/news', async (req, res) => {
+  requireCron(req);
+  const r = await (await import('./news.js')).runNewsJob();
+  json(res, r);
+});
+on('GET', '/api/cron/(fulfil-sync|fulfil-nightly|fulfil-weekly)', async (req, res, m) => {
+  requireCron(req);
   await valleyRoute(res, async () => {
     // The schema first (needs only DATABASE_URL), so it exists even before the Fulfil and encryption keys are set.
     await (await import('./finance/db.js')).migrate();

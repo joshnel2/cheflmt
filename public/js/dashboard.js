@@ -84,6 +84,32 @@ function setCount(card, n) {
   c.classList.toggle('hidden', !n);
 }
 const empty = (title, line) => `<div class="empty"><strong>${esc(title)}</strong>${esc(line)}</div>`;
+
+// Empty states name the sources that haven't sent anything yet, e.g. "No texts yet — the Mac helper has not pushed".
+const WAITING_WHY = {
+  imessage: 'the Mac helper has not pushed',
+  news: 'the morning news job has not run',
+  'mac-files': 'the Mac helper has not pushed',
+  voicemail: 'no voicemail transcripts have been forwarded',
+  linkedin: 'no LinkedIn emails have been forwarded',
+};
+function waitingOn(slugs) {
+  const w = (me.sources || []).filter((s) => slugs.includes(s.slug) && s.status === 'waiting');
+  if (!w.length) return '';
+  return ` Waiting on ${w.map((s) => `${s.label} (${WAITING_WHY[s.slug] || 'nothing pushed yet'})`).join(', ')}.`;
+}
+const SOURCES_FOR = {
+  messages: ['outlook-work', 'gmail', 'yahoo', 'teams', 'imessage', 'voicemail', 'linkedin'],
+  message: ['imessage', 'teams'],
+  voicemail: ['voicemail'],
+  email: ['outlook-work', 'gmail', 'yahoo'],
+  calendar: ['outlook-calendar', 'google-calendar', 'icloud-calendar', 'marlowe-family-calendar'],
+  contacts: ['apple-contacts', 'outlook-work', 'gmail'],
+  family: ['icloud-calendar', 'marlowe-family-calendar', 'google-calendar'],
+  files: ['mac-files', 'sharepoint'],
+  news: ['news'],
+};
+const localDay = (t) => (t ? new Date(t).toLocaleDateString('en-CA', { timeZone: me.user.timezone }) : '');
 const reload = (id) => $$(`.card[data-window="${id}"]`).forEach(loadWindow);
 
 W.unknown = () => empty('Unknown window', 'Pick a different one in Customize.');
@@ -110,7 +136,11 @@ W.messages = ({ messages }, card) => {
     return `<button class="btn small ${on ? 'forest' : 'ghost'}" data-q="${qs ? '?' + qs : ''}">${esc(label)}</button>`;
   };
   const tabs = `<div class="row gap wrap mb10">${tab('All', {})}${tab('Unread', { unread: '1' })}${tab('Work', { scope: 'work' })}${tab('Personal', { scope: 'personal' })}${tab('Email', { kind: 'email' })}${tab('Texts & chats', { kind: 'message' })}${tab('Voicemail', { kind: 'voicemail' })}</div>`;
-  if (!messages.length) return tabs + empty('No messages here', 'Your agents fill this in from Outlook, Gmail, Yahoo, texts, Teams and voicemail.');
+  if (!messages.length) {
+    const k = cur.get('kind');
+    if (k === 'message' && !cur.get('scope') && !cur.get('unread')) return tabs + empty('No texts yet', `Texts and chats from Messages and Teams show up here.${waitingOn(SOURCES_FOR.message)}`);
+    return tabs + empty('No messages here', `Your agents fill this in from Outlook, Gmail, Yahoo, texts, Teams and voicemail.${waitingOn(SOURCES_FOR[k] || SOURCES_FOR.messages)}`);
+  }
   return tabs + `<ul class="list">${messages.map((m) => `<li class="${m.unread ? 'unread' : ''}">
     <div class="kind-icon" title="${esc(m.kind)}">${KIND_ICON[m.kind] || '•'}</div>
     <div class="main"><a href="#" class="title" data-item="${m.id}">${m.direction === 'out' ? '<span class="muted">You → </span>' : ''}${esc(m.author || (Array.isArray(m.to) ? m.to.join(', ') : m.to || ''))}${m.author || m.direction === 'out' ? ' · ' : ''}${esc(m.title || '')}</a>
@@ -129,7 +159,7 @@ W.contacts = ({ contacts }, card) => {
       <div class="main"><a href="#" class="title" data-item="${c.id}">${esc(c.name)}</a>
       <div class="meta">${c.company ? `<span>${esc(c.company)}</span>` : ''} ${c.email ? `<span>${esc(c.email)}</span>` : ''} ${c.phone ? `<span>${esc(c.phone)}</span>` : ''}
         ${(Array.isArray(c.tags) ? c.tags : []).map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')} ${sourceChip(c.source)}</div></div></li>`).join('')}</ul>`
-    : empty('No contacts yet', 'Agents bring these in from Apple, Outlook and Gmail contacts.')}`;
+    : empty('No contacts yet', `Agents bring these in from Apple, Outlook and Gmail contacts.${waitingOn(SOURCES_FOR.contacts)}`)}`;
 };
 W.contacts.after = (card) => card.querySelector('[data-find]').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -176,7 +206,7 @@ W.priority.after = (card) => {
 W.calendar = ({ events }, card) => {
   const conflicts = events.filter((e) => e.conflicts_with.length).length;
   setCount(card, conflicts ? `${conflicts} overlapping` : 0);
-  if (!events.length) return empty('Clear week', 'No events in the next 7 days.');
+  if (!events.length) return empty('Clear week', `No events in the next 7 days.${waitingOn(SOURCES_FOR.calendar)}`);
   let html = '';
   let day = '';
   for (const e of events) {
@@ -194,15 +224,17 @@ W.calendar = ({ events }, card) => {
 W.todos = ({ todos }, card) => {
   setCount(card, todos.filter((t) => !t.done_at).length);
   const now = Date.now();
-  return `<form class="add-todo"><input type="text" placeholder="Add a to-do or reminder…" aria-label="New to-do" required><input type="date" aria-label="Due date"><button class="btn small primary">Add</button></form>
+  const from = (t) => (t.source === 'user' ? '' : t.source === 'claude' ? me.user.agent_name : t.source === 'reminder' ? `reminder · ${t.source_label || 'source'}` : t.source);
+  return `<form class="add-todo"><input type="text" placeholder="Add a to-do or reminder…" aria-label="New to-do" required><input type="date" aria-label="Due date">
+      <select aria-label="Work or personal"><option value="work">Work</option><option value="personal">Personal</option></select><button class="btn small primary">Add</button></form>
     ${todos.length ? todos.map((t) => `<div class="todo ${t.done_at ? 'done' : ''}" data-id="${t.id}">
       <input type="checkbox" ${t.done_at ? 'checked' : ''} aria-label="Done">
       <div class="main"><div class="title">${esc(t.title)}</div>
-        <div class="row gap wrap">${t.due_at ? `<span class="due ${!t.done_at && new Date(t.due_at) < now ? 'over' : ''}">Due ${esc(fmtWhen(t.due_at))}</span>` : ''}
-        ${t.source !== 'user' ? `<span class="chip accent">from ${esc(t.source === 'claude' ? me.user.agent_name : t.source)}</span>` : ''}
-        ${t.scope === 'personal' ? scopeChip('personal') : ''}
-        ${t.from_title ? `<a href="#" class="small" data-item="${t.item_id}">${esc(t.from_title)}</a>` : ''}</div></div>
-      <button class="icon-btn" data-del aria-label="Remove">✕</button></div>`).join('') : empty('Nothing on your list', 'Add one above or ask your agent.')}`;
+        <div class="row gap wrap">${scopeChip(t.scope === 'personal' ? 'personal' : 'work')}
+        <label class="due ${!t.done_at && t.due_at && new Date(t.due_at) < now ? 'over' : ''}">Due <input type="date" class="due-edit" value="${esc(localDay(t.due_at))}" aria-label="Due date for ${esc(t.title)}"></label>
+        ${from(t) ? `<span class="chip accent">from ${esc(from(t))}</span>` : ''}
+        ${t.from_title && t.source !== 'reminder' ? `<a href="#" class="small" data-item="${t.item_id}">${esc(t.from_title)}</a>` : ''}</div></div>
+      <button class="icon-btn" data-del aria-label="Archive" title="Archive">✕</button></div>`).join('') : empty('Nothing on your list', 'Add one above or ask your agent. Reminders from your sources land here too.')}`;
 };
 W.todos.after = (card) => {
   const form = card.querySelector('.add-todo');
@@ -210,7 +242,7 @@ W.todos.after = (card) => {
     e.preventDefault();
     const [title, date] = form.querySelectorAll('input');
     try {
-      await api('/api/todos', { method: 'POST', body: { title: title.value, due_at: date.value ? `${date.value}T17:00:00` : null } });
+      await api('/api/todos', { method: 'POST', body: { title: title.value, due_at: date.value ? `${date.value}T17:00:00` : null, scope: form.querySelector('select').value } });
       loadWindow(card); loadGlance();
     } catch (ex) { toast(ex.message, 'err'); }
   });
@@ -219,6 +251,13 @@ W.todos.after = (card) => {
     row.classList.toggle('done', cb.checked);
     await api(`/api/todos/${row.dataset.id}`, { method: 'PATCH', body: { done: cb.checked } }).catch((e) => toast(e.message, 'err'));
     loadGlance();
+  }));
+  card.querySelectorAll('.due-edit').forEach((inp) => inp.addEventListener('change', async () => {
+    const row = inp.closest('.todo');
+    try {
+      await api(`/api/todos/${row.dataset.id}`, { method: 'PATCH', body: { due_at: inp.value ? `${inp.value}T17:00:00` : null } });
+      toast(inp.value ? 'Due date saved' : 'Due date cleared'); loadGlance();
+    } catch (ex) { toast(ex.message, 'err'); }
   }));
   card.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
     const row = b.closest('.todo');
@@ -315,7 +354,7 @@ W.metrics = ({ series }) => {
 
 // Family & personal
 W.family = ({ items }) => {
-  if (!items.length) return empty('Nothing coming up', 'Family calendars, travel and home items appear here. Only you can see this.');
+  if (!items.length) return empty('Nothing coming up', `Family calendars, travel and home items appear here. Only you can see this.${waitingOn(SOURCES_FOR.family)}`);
   return `<p class="muted small">🔒 Private to you.</p><ul class="list">${items.map((i) => `<li><div class="main"><a href="#" class="title" data-item="${i.id}">${esc(i.title)}</a>
     <div class="meta">${sourceChip(i.source)} ${i.family_member ? `<span class="chip personal">${esc(i.family_member)}</span>` : ''} <span>${esc(fmtWhen(i.starts_at || i.occurred_at))}</span></div></div></li>`).join('')}</ul>`;
 };
@@ -324,6 +363,7 @@ W.family = ({ items }) => {
 W.files = ({ files }, card) => {
   setCount(card, files.length);
   return `<div class="dropzone" tabindex="0" role="button"><strong>Drop files here</strong> or click to upload<br><span class="small">PDF, Word, Excel, PowerPoint, CSV, text, images · up to 4 MB · encrypted at rest</span></div>
+  ${!files.length && waitingOn(SOURCES_FOR.files) ? `<p class="muted small">${esc(waitingOn(SOURCES_FOR.files).trim())}</p>` : ''}
   ${files.length ? `<ul class="list">${files.map((f) => `<li><div class="file-icon">${esc((f.name.split('.').pop() || '').slice(0, 4))}</div>
     <div class="main"><a class="title" href="/api/files/${f.id}/download">${esc(f.name)}</a>
     <div class="meta">${sourceChip(f.source)} <span>${esc(bytes(Number(f.size)))}</span> · <span>${esc(ago(f.created_at))}</span>
@@ -387,7 +427,7 @@ W.pulse = ({ brief, decisions }, card) => {
 
 // Industry news
 W.news = ({ news }) => {
-  if (!news.length) return empty('No news yet', `${me.user.agent_name} fills this each morning: pork and beef prices, competitors, customers, food-industry headlines.`);
+  if (!news.length) return empty('No news yet', `${me.user.agent_name} fills this each weekday morning: pork and beef prices, competitors, customers, food-industry headlines.${waitingOn(SOURCES_FOR.news)}`);
   return `<ul class="list">${news.map((n) => `<li><div class="main"><a href="#" class="title" data-item="${n.id}">${esc(n.title)}</a>
     <div class="line">${esc(n.summary || '')}</div>
     <div class="meta">${n.topic ? `<span class="chip">${esc(n.topic)}</span>` : ''} <span>${esc(fmtDay(n.occurred_at))}</span>${n.url && /^https?:\/\//.test(n.url) ? ` <a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">source ↗</a>` : ''}</div></div></li>`).join('')}</ul>`;

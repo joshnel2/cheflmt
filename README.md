@@ -74,7 +74,8 @@ With the same variables in a local `.env` (never committed): `npm run db:migrate
    - **Permissions:** Repository permissions → **Contents: Read and write**
 3. In Vercel: **Settings → Environment Variables →** add `GITHUB_TOKEN` with that token, then **Deployments → Redeploy**.
 4. Open `https://<your-site>/api/health`. It should say `"ok": true`. Then sign in.
-5. For Valley data: add the **Neon** integration (Vercel → Storage / Marketplace → Neon → connect it to this project; it sets `DATABASE_URL`), then add `FINANCE_ENCRYPTION_KEY`, `FULFIL_SUBDOMAIN`, `FULFIL_API_KEY` and `CRON_SECRET` (see `.env.example`) and redeploy. The `valley` schema is created or upgraded on every deploy by the build step (`vercel-build` → `scripts/migrate-on-deploy.js`; the build log shows "Valley schema: up to date"). If a Build Command override is set in Vercel → Settings → Build and Deployment, clear it so this step runs; the cron sync and the first Valley page load also create the schema.
+5. For Connect a source and the news job: add `SOURCE_CREDENTIALS_KEY` (32 random bytes: `openssl rand -hex 32`) and, when ready, the Google/Microsoft OAuth app settings and `SOURCE_FORWARDING_ADDRESS` (see `.env.example`). `CRON_SECRET` (below) also runs the news job.
+6. For Valley data: add the **Neon** integration (Vercel → Storage / Marketplace → Neon → connect it to this project; it sets `DATABASE_URL`), then add `FINANCE_ENCRYPTION_KEY`, `FULFIL_SUBDOMAIN`, `FULFIL_API_KEY` and `CRON_SECRET` (see `.env.example`) and redeploy. The `valley` schema is created or upgraded on every deploy by the build step (`vercel-build` → `scripts/migrate-on-deploy.js`; the build log shows "Valley schema: up to date"). If a Build Command override is set in Vercel → Settings → Build and Deployment, clear it so this step runs; the cron sync and the first Valley page load also create the schema.
 
 Pushes to the `data` branch don't trigger deployments (`vercel.json`).
 
@@ -89,45 +90,95 @@ Pushes to the `data` branch don't trigger deployments (`vercel.json`).
 
 ## Adding a source and an agent
 
-1. **Settings → Sources & agents → Add a source** (e.g. `outlook-work`, `gmail`, `imessage`), marked work or personal.
-2. **Agent keys:** name the agent, tick the sources it may write to, and give it the `cc_ak_…` key (shown once; revocable).
-3. The agent pushes. Re-sending the same `external_id` updates instead of duplicating:
+The live site is **https://cheflmt-j2y9.vercel.app** (agents push to `https://cheflmt-j2y9.vercel.app/api/agent/...`).
+
+1. **Settings → Sources & agents → Add a source**, marked work or personal. Every person seeded from the template already has these (new ones are added by slug, never renamed):
+
+| Slug | Source | Scope | Usually pushes |
+|---|---|---|---|
+| `outlook-work` | Microsoft 365 / Outlook (work) | work | `email`, `contact` |
+| `outlook-calendar` | Outlook calendar (work) | work | `event` |
+| `teams` | Teams | work | `message`, `meeting` |
+| `sharepoint` | SharePoint files | work | `doc`, files |
+| `gmail` | Gmail (personal) | personal | `email`, `contact` |
+| `yahoo` | Yahoo Mail (personal) | personal | `email` |
+| `google-calendar` | Google Calendar | personal | `event` |
+| `icloud-calendar` | iCloud / Apple Calendar | personal | `event`, `reminder` |
+| `marlowe-family-calendar` | Marlowe Family calendar | personal | `event` (`data.calendar_name`) |
+| `apple-contacts` | Apple Contacts | personal | `contact` |
+| `imessage` | Messages (iMessage and SMS) | personal | `message` |
+| `voicemail` | Voicemail transcripts | work | `voicemail` |
+| `linkedin` | LinkedIn notification emails | work | `linkedin` |
+| `mac-files` | Files from the Mac | personal | files |
+| `news` | Industry and commodity news | work | `news` |
+| `claude-meetings` | Claude Meetings | work | `meeting` |
+| `fulfil` | Fulfil ERP (Valley Food Storage) | work | `metric` |
+
+   **Yahoo rule:** Yahoo mail is always saved with `"connector": "yahoo"`, including mail Yahoo forwards into Gmail (Claude's sync routine files those under `yahoo`, not `gmail`), so it stays labeled as Yahoo.
+
+2. **Agent keys:** name the agent, tick the sources it may write to (one is fine, e.g. only `imessage` for the Mac helper), and give it the `cc_ak_…` key (shown once; revocable). A key can't write to a source it wasn't given (403). For the Mac Messages helper, **Connect → Messages on a Mac** makes an `imessage`-only key per Mac.
+3. The agent pushes. Re-sending the same `external_id` updates instead of duplicating; `"archived": true` archives the row (it is kept, never deleted):
 
 ```http
-POST /api/agent/items
+POST https://cheflmt-j2y9.vercel.app/api/agent/items
 Authorization: Bearer cc_ak_…
 Content-Type: application/json
 
-{ "connector": "outlook-work",
-  "items": [ { "kind": "email", "external_id": "AAMkAGI2…", "title": "Q1 promo calendar", "author": "Dana Ruiz",
-               "occurred_at": "2026-11-30T13:05:00Z", "body": "plain text…",
-               "data": { "direction": "in", "unread": true, "thread_id": "…", "from_email": "dana@…" } } ] }
+{ "connector": "imessage",
+  "cursor": "chat.db rowid 120345",
+  "items": [ { "kind": "message", "external_id": "p:+15555550101/8F2C…", "title": "Text", "author": "Emma",
+               "occurred_at": "2026-12-04T13:05:00Z", "body": "Pickup at 5?",
+               "data": { "direction": "in", "thread_id": "chat-7", "from_handle": "+15555550101", "is_group": false, "service": "iMessage" } } ] }
 ```
 
-| `kind` | Shows in | Useful fields |
+`cursor` (optional, up to 500 characters) is where the agent got to in its source: a sync token, a last-seen id or date. It is stored with the source so the agent can resume after a restart (`GET /api/agent/whoami` returns it). **Never put a password, key or token in it**; values that look like one are refused. `POST /api/agent/status` takes a `cursor` too.
+
+| `kind` | Shows in | Recommended fields (checked lightly; other fields are kept as sent) |
 |---|---|---|
 | `email` | Messages, Priority inbox, Waiting on | `data.direction` (`in`/`out`), `unread`, `thread_id`, `from_email`, `to` |
-| `message` | Messages | texts, iMessage, Teams: `author`, `body`; `data.channel`, `unread` |
+| `message` | Messages | iMessage, SMS, Teams: `author`, `body`; `data.direction`, `thread_id`, `from_handle`, `is_group`, `service`, `unread` |
 | `voicemail` | Messages | `author`, `body` (transcript) |
-| `event` | Calendar, Family & personal | `starts_at`, `ends_at`; `data.location`, `all_day`, `family_member` |
+| `linkedin` | Messages | LinkedIn notification emails: `title`, `body` |
+| `event` | Calendar, Family & personal | `starts_at`, `ends_at`; `data.calendar_name`, `location`, `attendees` (list), `all_day`, `family_member` |
 | `meeting` | Meetings follow-up, Calendar | `starts_at`, `body`; `data.action_items: [{title, owner, due}]` |
-| `contact` | Contacts | `title` (name); `data.email`, `phone`, `company`, `tags` |
-| `travel`, `reminder`, `home`, `note` | Family & personal (when `scope` is `personal`) | `title`, `starts_at` |
+| `contact` | Contacts | `title` (name); `data.emails` (list), `phones` (list), `company`, `group`, `tags` |
+| `reminder` | To-dos (one list; each reminder becomes one to-do) | `title`, `starts_at` (due); `status: "completed"` closes it |
+| `news` | Industry news | `title`, `body` (summary); `data.topic`, `url`; `external_id` = the url |
+| `travel`, `home`, `note` | Family & personal (when `scope` is `personal`) | `title`, `starts_at` |
 | `metric` | Dashboard Central | `data.name`, `value`, `unit`, `group` |
 | `account` | Key accounts | `status`, `body`; `data.account` |
 | `inventory` | Cold storage inventory (Pilot 1) | `data.sku`, `location`, `on_hand`, `reorder_point`, `oldest_lot_date` |
 | `deduction` | Deductions (Pilot 2) | `data.retailer`, `amount`, `invoice`, `recommendation` |
 
 Other agent endpoints:
-- `GET /api/agent/whoami`: which person and sources this key can write to.
+- `GET /api/agent/whoami`: the person and the sources this key can write to, each with `status`, `last_push_at`, `push_count` and `cursor`.
 - `POST /api/agent/files`: send a file as the raw body, with headers `X-Filename` and `X-Connector` (up to 4 MB).
-- `POST /api/agent/status`: report trouble with a source.
+- `POST /api/agent/status`: report a source's health (`{connector, status: healthy|error|paused, message, cursor}`).
 - `GET /api/agent/actions`: approved actions waiting for this agent to carry out.
 - `POST /api/agent/actions/:id/result`: report that an action is done (`{ok, detail}`).
 - `POST /api/agent/approvals`: propose something for the person to approve.
 - `POST /api/agent/briefs`: save a summary to their dashboard.
 
-The dashboard never stores anyone's email or portal passwords; agents hold their own access.
+Agents never hold anyone's password: what they push is sealed to the person's public key and dropped in `users/<name>/inbox/`. There is no hard-delete path for items, contacts, messages, files or to-dos: "remove" archives.
+
+### To-dos
+
+Communication Central is the to-do list of record. The To-dos window adds, completes and re-dates to-dos inline and shows work or personal on each. Reminders pushed by sources (`kind: "reminder"`) are mirrored onto the same list, one to-do per reminder; a later change at the source carries over, and the person's own edits stay until the source changes that field again.
+
+### Industry news (weekday mornings)
+
+`/api/cron/news` runs on weekdays at `30 11 * * 1-5` (Vercel Cron is UTC: 6:30am Eastern in winter, 7:30am in summer). It needs `CRON_SECRET`, like the Fulfil jobs. It reads the public RSS feeds listed in `NEWS_FEEDS` in `src/news.js` (pork and beef markets, USDA releases, food-industry news and the watch list: Nathan's, Smithfield, Monogram, Fillo Factory; edit the list there), keeps 5 to 10 headlines (watch-list hits first) and files them as `kind: "news"` with `external_id` = the url for every person with a `news` source who has signed in once. A feed that fails is skipped and named in the source's status; the job only reports an error when every feed fails. No paid news API is used. Claude's news routine saves to the same source with the same `external_id`, so stories don't duplicate.
+
+### Connect a source (`/connect`)
+
+Signed-in people link accounts on **Connect** (read-only agent logins can't open it):
+
+- **Apple iCloud** (calendar, Marlowe Family calendar, contacts) and **Yahoo**: email + an app-specific password. **Test connection** runs one CalDAV `PROPFIND` against `caldav.icloud.com` (Apple) or an IMAP login/logout (Yahoo) and reports only success or failure.
+- **Gmail + Google Calendar** and **Microsoft 365** (Outlook, Teams, SharePoint): **Sign in with…** using read-only scopes. Shown as "Coming soon" until the OAuth app is registered (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID`/`MICROSOFT_CLIENT_SECRET`). Redirect URIs to register: `https://cheflmt-j2y9.vercel.app/api/connect/google/callback` and `…/api/connect/microsoft/callback`.
+- **Voicemail and LinkedIn**: shows the forwarding address (`SOURCE_FORWARDING_ADDRESS`), or "Setup needed".
+- **Messages on a Mac**: one `imessage`-only key per Mac, shown once.
+
+Passwords and refresh tokens are encrypted with AES-256-GCM under a key derived from `SOURCE_CREDENTIALS_KEY` (bound to the person and provider) and stored only as ciphertext (`users/<name>/sources/<provider>.enc`). They are never returned to the browser, logged, or shown to Claude or agents; those see connection status only (MCP `list_source_status`). Without a valid `SOURCE_CREDENTIALS_KEY` the page says "Setup needed" and refuses to save. Every connect, replace and disconnect is written to the person's connection history (who, source, when; no secret).
 
 ## Connecting Claude (MCP)
 

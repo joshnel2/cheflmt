@@ -390,6 +390,7 @@ table.data tr.low td { background: color-mix(in srgb, var(--danger-soft) 60%, tr
 @media (max-width: 640px) {
   .topbar { padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
   .topbar nav { order: 3; width: 100%; overflow-x: auto; }
+  .topbar nav a { white-space: nowrap; padding: 7px 11px; flex: none; }
   .who-name, .brand-text small { display: none; }
   .page { padding: 18px 16px 60px; }
   .glance { grid-template-columns: 1fr; }
@@ -475,3 +476,23 @@ table.data tr.low td { background: color-mix(in srgb, var(--danger-soft) 60%, tr
 .acct-card .mentions { list-style: none; margin: 0; padding: 0; font-size: 13px; }
 .acct-card .mentions li { padding: 4px 0; border-top: 1px solid var(--line-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 900px) { .vgrid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Connect a source */
+.connect-intro { max-width: 760px; margin: -6px 0 16px; }
+.connect-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 20px; }
+.connect-grid .panel { margin-bottom: 0; display: flex; flex-direction: column; gap: 10px; }
+.connect-grid .panel h2 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.connect-grid .panel h2 .chip { font-family: var(--sans, inherit); }
+.src-rows { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.src-rows li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line-2); flex-wrap: wrap; }
+.src-rows li .muted { margin-left: auto; }
+.connect-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.connect-grid form .form-grid { grid-template-columns: minmax(0, 1fr); }
+.connected-line { font-weight: 600; }
+@media (max-width: 900px) { .connect-grid { grid-template-columns: minmax(0, 1fr); } }
+.connect-skel { min-height: 180px; }
+.todo .due { display: inline-flex; align-items: center; gap: 4px; }
+.todo .due-edit { border: 1px solid transparent; background: transparent; padding: 1px 4px; font: inherit; font-size: 12.5px; color: inherit; border-radius: 6px; width: auto; }
+.todo .due-edit:hover, .todo .due-edit:focus { border-color: var(--line); background: var(--surface); }
+.add-todo select { width: auto; flex: none; }
+@media (max-width: 600px) { .add-todo { flex-wrap: wrap; } .add-todo input[type=text] { flex-basis: 100%; } }

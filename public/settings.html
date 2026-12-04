@@ -58,7 +58,8 @@
 
         <section class="panel" id="sources">
           <h2>Sources &amp; agents</h2>
-          <p class="muted">Each source is one account your agents feed in (Outlook, Gmail, Fulfil…). Agents get their own key, limited to the sources you pick. The dashboard never stores your email passwords.</p>
+          <p class="muted">Each source is one account your agents feed in (Outlook, Gmail, iMessage, Fulfil…). Agents get their own key, limited to the sources you pick.</p>
+          <p class="small"><a href="/connect">Connect an account securely →</a> <span class="muted">(Apple iCloud, Yahoo, Google, Microsoft 365, voicemail and LinkedIn forwarding, Messages on a Mac)</span></p>
           <ul class="list" id="connectors"></ul>
           <details class="mt12"><summary><strong>Add a source</strong></summary>
             <form id="connector-form" class="mt12">
@@ -72,7 +73,7 @@
             </form>
           </details>
           <h3 class="mt12">Agent keys</h3>
-          <p class="muted small">Give one key to each agent (for example a Grok Bot agent reading Outlook). It can only push to the sources you tick, only for you.</p>
+          <p class="muted small">Give one key to each agent (for example a Grok Bot agent reading Outlook, or the Messages helper on a Mac with only "Messages" ticked). It can only push to the sources you tick, only for you.</p>
           <form id="key-form">
             <div class="field"><label for="k-name">Agent name</label><input id="k-name" type="text" placeholder="e.g. Outlook agent" required></div>
             <div class="field"><label>Allowed sources</label><div class="check-list" id="k-sources"></div></div>

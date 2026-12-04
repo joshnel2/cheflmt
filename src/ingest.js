@@ -26,12 +26,56 @@ function connectorFor(agent, slug) {
   return c;
 }
 
+// The status a person (or Claude) sees for a source: a "healthy" source that has gone quiet for two days shows as an error.
+const QUIET_MS = 48 * 3600e3;
+export function connectorView(c) {
+  const quiet = c.status === 'healthy' && c.last_push_at && Date.now() - new Date(c.last_push_at) > QUIET_MS;
+  return { ...c, status: quiet ? 'error' : c.status, last_error: c.last_error || (quiet ? 'No data in 48 hours' : null), items: c.push_count || 0 };
+}
+
+// Where an agent got to in its source (a sync token, a last-seen id or date) so it can resume after a restart. It is
+// stored in the person's profile, so it must never be a secret.
+const CURSOR_MAX = 500;
+export function cleanCursor(v) {
+  if (v === undefined) return undefined;
+  if (v === null || v === '') return null;
+  if (typeof v !== 'string' && typeof v !== 'number') throw new HttpError(400, 'cursor must be a string.');
+  const s = String(v).replace(/\u0000/g, '');
+  if (s.length > CURSOR_MAX) throw new HttpError(400, `cursor is at most ${CURSOR_MAX} characters.`);
+  if (/^(cc_|bearer\s)/i.test(s) || /(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[=:]/i.test(s)) {
+    throw new HttpError(400, 'cursor looks like a credential. Send a sync position (an id, date or sync token), never a password or key.');
+  }
+  return s;
+}
+
 async function touchConnector(agent, slug, patch) {
   await updateProfile(agent.user.username, (cur) => ({
     ...cur,
     connectors: cur.connectors.map((c) => (c.slug === slug ? { ...c, ...patch(c) } : c)),
     agent_keys: cur.agent_keys.map((k) => (k.hash === agent.key.hash ? { ...k, last_used_at: new Date().toISOString() } : k)),
   }));
+}
+
+// Recommended data fields per kind (README). Checked lightly: known fields are coerced to their documented type and
+// anything else is kept as sent.
+const asList = (v) => (v == null ? v : (Array.isArray(v) ? v : [v]).filter((x) => x != null && x !== '').map((x) => (typeof x === 'object' ? x : String(x))));
+const asBool = (v) => (v == null ? v : v === true || v === 'true' || v === 1 || v === '1');
+const asText = (v, n = 500) => (v == null ? v : clean(typeof v === 'object' ? JSON.stringify(v) : v, n));
+const asDirection = (v) => (v == null ? v : (/^(out|sent|outgoing|outbound)$/i.test(String(v)) ? 'out' : 'in'));
+const SHAPES = {
+  event: { calendar_name: asText, location: asText, attendees: asList, all_day: asBool },
+  meeting: { calendar_name: asText, location: asText, attendees: asList, all_day: asBool },
+  contact: { emails: asList, phones: asList, company: asText, group: asText },
+  message: { direction: asDirection, thread_id: asText, from_handle: asText, is_group: asBool, service: asText },
+  email: { direction: asDirection, unread: asBool, thread_id: asText, from_email: asText },
+  news: { topic: asText, url: (v) => asText(v, 2000) },
+};
+export function shapeData(kind, data) {
+  const shape = SHAPES[kind];
+  if (!shape) return data;
+  const out = { ...data };
+  for (const [k, fix] of Object.entries(shape)) if (out[k] !== undefined) out[k] = fix(out[k]);
+  return out;
 }
 
 // Checks and cleans a batch of items (shared by the agent push API and Claude's save_items tool).
@@ -59,7 +103,7 @@ export function normalizeItems(items, defaultScope) {
       starts_at: date(it.starts_at, 'starts_at', n),
       ends_at: date(it.ends_at, 'ends_at', n),
       status: clean(it.status, 100),
-      data,
+      data: shapeData(kind, data),
       archived: it.archived === true,
     };
   });
@@ -69,10 +113,24 @@ export function normalizeItems(items, defaultScope) {
 
 export async function pushItems(agent, body) {
   const connector = connectorFor(agent, body.connector);
+  const cursor = cleanCursor(body.cursor);
   const rows = normalizeItems(body.items, connector.scope);
   await dropNote(agent.user, { type: 'items', connector: connector.slug, items: rows });
-  await touchConnector(agent, connector.slug, (c) => ({ status: 'healthy', last_error: null, last_push_at: new Date().toISOString(), push_count: (c.push_count || 0) + rows.length }));
-  return { connector: connector.slug, received: rows.length, queued: true };
+  await touchConnector(agent, connector.slug, (c) => ({ status: 'healthy', last_error: null, last_push_at: new Date().toISOString(), push_count: (c.push_count || 0) + rows.length, ...(cursor !== undefined ? { cursor } : {}) }));
+  return { connector: connector.slug, received: rows.length, queued: true, ...(cursor !== undefined ? { cursor } : {}) };
+}
+
+// What the key can write to and where each source got to (no secrets: profile metadata only).
+export function agentWhoami(agent) {
+  return {
+    key: agent.key.name,
+    user: agent.user.name,
+    connectors: (agent.user.connectors || []).filter((c) => agent.slugs.includes(c.slug)).map((c) => {
+      const v = connectorView(c);
+      return { slug: c.slug, label: c.label, scope: c.scope, status: v.status, last_error: v.last_error, last_push_at: c.last_push_at || null, push_count: c.push_count || 0, cursor: c.cursor ?? null };
+    }),
+    kinds: KINDS,
+  };
 }
 
 function prepareFile(name, buf) {
@@ -114,8 +172,9 @@ export async function storeAgentFile(agent, slug, { name, buf }) {
 export async function reportStatus(agent, body) {
   const connector = connectorFor(agent, body.connector);
   const status = ['healthy', 'error', 'paused'].includes(body.status) ? body.status : 'error';
-  await touchConnector(agent, connector.slug, () => ({ status, last_error: clean(body.message, 1000) }));
-  return { ok: true };
+  const cursor = cleanCursor(body.cursor);
+  await touchConnector(agent, connector.slug, () => ({ status, last_error: clean(body.message, 1000), ...(cursor !== undefined ? { cursor } : {}) }));
+  return { ok: true, connector: connector.slug, status, ...(cursor !== undefined ? { cursor } : {}) };
 }
 
 export async function agentApproval(agent, body) {

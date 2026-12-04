@@ -8,7 +8,8 @@
   "crons": [
     { "path": "/api/cron/fulfil-sync", "schedule": "*/10 * * * *" },
     { "path": "/api/cron/fulfil-nightly", "schedule": "0 7 * * *" },
-    { "path": "/api/cron/fulfil-weekly", "schedule": "30 8 * * 0" }
+    { "path": "/api/cron/fulfil-weekly", "schedule": "30 8 * * 0" },
+    { "path": "/api/cron/news", "schedule": "30 11 * * 1-5" }
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },

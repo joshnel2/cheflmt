@@ -129,6 +129,7 @@ export function topbar(active) {
       <a href="/" class="${active === 'home' ? 'on' : ''}">Dashboard</a>
       ${me.user.kind === 'agent' ? '' : `<a href="/my" class="${active === 'my' ? 'on' : ''}">My dashboard</a>`}
       ${me.user.finance && me.user.kind !== 'agent' ? `<a href="/valley" class="${active === 'valley' ? 'on' : ''}">Valley</a>` : ''}
+      ${me.user.kind === 'agent' ? '' : `<a href="/connect" class="${active === 'connect' ? 'on' : ''}">Connect</a>`}
       <a href="/settings" class="${active === 'settings' ? 'on' : ''}">Settings</a>
       ${admin}
     </nav>

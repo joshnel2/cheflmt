@@ -36,17 +36,29 @@ const FIRST_ACCOUNTS = [
   },
 ];
 
-// Changes to the first accounts after they were created. Each runs once per profile (profile_version).
-const PROFILE_VERSION = 2;
+// Changes to the first accounts after they were created. Each runs once per profile (profile_version); every step
+// is safe to repeat.
+const PROFILE_VERSION = 3;
+export const connectorEntry = (c, now = new Date().toISOString()) => ({ slug: c.slug, label: c.label, scope: c.scope || 'work', system: c.system || null, status: 'waiting', last_push_at: null, last_error: null, push_count: 0, cursor: null, created_at: now });
+
+// v3: the December source plan. Adds the sources a person seeded from the template doesn't have yet (by slug, so
+// nothing existing is renamed or reset).
+export function addMissingSources(cur, sources = PERSONAL_SOURCES) {
+  const have = new Set((cur.connectors || []).map((c) => c.slug));
+  const extra = sources.filter((s) => !have.has(s.slug)).map((s) => connectorEntry(s));
+  return extra.length ? { ...cur, connectors: [...(cur.connectors || []), ...extra] } : cur;
+}
+
 function upgradeProfile(cur, a) {
   if ((cur.profile_version || 1) >= PROFILE_VERSION) return undefined;
-  const next = { ...cur, profile_version: PROFILE_VERSION };
+  let next = { ...cur, profile_version: PROFILE_VERSION };
   if (next.permissions === undefined) next.permissions = a.permissions || [];
   if (next.kind === undefined) next.kind = 'person';
   // Valley is the sister company, not a customer: it isn't one of Steve's key accounts.
   if (a.username === 'steven' && Array.isArray(next.settings?.key_accounts)) {
     next.settings = { ...next.settings, key_accounts: next.settings.key_accounts.filter((x) => x !== 'Valley') };
   }
+  if (a.username === 'steven') next = addMissingSources(next);
   return next;
 }
 
@@ -69,7 +81,7 @@ function newProfile({ username, name, role = 'user', kind = 'person', permission
     profile_version: PROFILE_VERSION,
     layout: kind === 'agent' ? [] : layout || DEFAULT_LAYOUT,
     settings: { key_accounts, auto_approve: [] },
-    connectors: connectors.map((c) => ({ slug: c.slug, label: c.label, scope: c.scope || 'work', system: c.system || null, status: 'waiting', last_push_at: null, last_error: null, push_count: 0, created_at: now })),
+    connectors: connectors.map((c) => connectorEntry(c, now)),
     agent_keys: [],
     tokens: [],
     keyring,

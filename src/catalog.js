@@ -121,18 +121,26 @@ export const CATALOG = ROWS.map(([name, category, brand, people, path, wave, pil
   sort: i,
 }));
 
-// Personal sources (Steven's list in the brief). These are connector templates, not catalog rows.
+// Personal sources (Steven's list in the brief, plus the December source plan). These are connector templates, not
+// catalog rows. `kinds` documents what each source usually pushes (README, Settings); slugs never get renamed.
 export const PERSONAL_SOURCES = [
-  { slug: 'outlook-work', label: 'Microsoft 365 / Outlook (work)', system: 'Microsoft 365', scope: 'work' },
-  { slug: 'teams', label: 'Teams', system: 'Microsoft 365', scope: 'work' },
-  { slug: 'sharepoint', label: 'SharePoint files', system: 'SharePoint', scope: 'work' },
-  { slug: 'gmail', label: 'Gmail (personal)', system: null, scope: 'personal' },
-  { slug: 'yahoo', label: 'Yahoo Mail (personal, forwarded)', system: null, scope: 'personal' },
-  { slug: 'google-calendar', label: 'Google Calendar', system: null, scope: 'personal' },
-  { slug: 'icloud-calendar', label: 'iCloud / Apple Calendar', system: null, scope: 'personal' },
-  { slug: 'apple-contacts', label: 'Apple Contacts', system: null, scope: 'personal' },
-  { slug: 'claude-meetings', label: 'Claude Meetings', system: 'Claude', scope: 'work' },
-  { slug: 'fulfil', label: 'Fulfil ERP (Valley Food Storage)', system: 'Fulfil', scope: 'work' },
+  { slug: 'outlook-work', label: 'Microsoft 365 / Outlook (work)', system: 'Microsoft 365', scope: 'work', kinds: ['email', 'contact'] },
+  { slug: 'outlook-calendar', label: 'Outlook calendar (work)', system: 'Microsoft 365', scope: 'work', kinds: ['event'] },
+  { slug: 'teams', label: 'Teams', system: 'Microsoft 365', scope: 'work', kinds: ['message', 'meeting'] },
+  { slug: 'sharepoint', label: 'SharePoint files', system: 'SharePoint', scope: 'work', kinds: ['doc'] },
+  { slug: 'gmail', label: 'Gmail (personal)', system: null, scope: 'personal', kinds: ['email', 'contact'] },
+  { slug: 'yahoo', label: 'Yahoo Mail (personal, forwarded)', system: null, scope: 'personal', kinds: ['email'] },
+  { slug: 'google-calendar', label: 'Google Calendar', system: null, scope: 'personal', kinds: ['event'] },
+  { slug: 'icloud-calendar', label: 'iCloud / Apple Calendar', system: null, scope: 'personal', kinds: ['event'] },
+  { slug: 'marlowe-family-calendar', label: 'Marlowe Family calendar', system: null, scope: 'personal', kinds: ['event'] },
+  { slug: 'apple-contacts', label: 'Apple Contacts', system: null, scope: 'personal', kinds: ['contact'] },
+  { slug: 'imessage', label: 'Messages (iMessage and SMS)', system: null, scope: 'personal', kinds: ['message'] },
+  { slug: 'voicemail', label: 'Voicemail transcripts', system: null, scope: 'work', kinds: ['voicemail'] },
+  { slug: 'linkedin', label: 'LinkedIn notification emails', system: null, scope: 'work', kinds: ['linkedin'] },
+  { slug: 'mac-files', label: 'Files from the Mac', system: null, scope: 'personal', kinds: ['doc'] },
+  { slug: 'news', label: 'Industry and commodity news', system: null, scope: 'work', kinds: ['news'] },
+  { slug: 'claude-meetings', label: 'Claude Meetings', system: 'Claude', scope: 'work', kinds: ['meeting'] },
+  { slug: 'fulfil', label: 'Fulfil ERP (Valley Food Storage)', system: 'Fulfil', scope: 'work', kinds: ['metric'] },
 ];
 
 export const PILOTS = [

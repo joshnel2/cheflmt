@@ -5,6 +5,7 @@ import * as data from './data.js';
 import { HttpError } from './http.js';
 import { FINANCE_TOOLS } from './finance/tools.js';
 import { hasFinance, isAgentAccount } from './finance/access.js';
+import { sourceStatus } from './sources.js';
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const str = (description) => ({ type: 'string', description });
@@ -13,10 +14,10 @@ const int = (description) => ({ type: 'integer', description });
 export const TOOLS = [
   {
     name: 'search',
-    description: "Search everything ingested for this person: email, calendar, contacts, meetings, files, notes and to-dos. Returns one list, each result labeled with its source and whether it's work or personal.",
+    description: "Search everything ingested for this person: email, texts, voicemail, LinkedIn, calendar, contacts, meetings, news, reminders, files, notes and to-dos. Returns one list, each result labeled with its source and whether it's work or personal.",
     input_schema: obj({
       query: str('Words to search for. Supports quotes and -exclusions.'),
-      kind: { type: 'string', description: 'Optional filter: email, event, meeting, contact, message, metric, account, inventory, deduction, note, doc, file' },
+      kind: { type: 'string', description: 'Optional filter: email, message (iMessage/SMS/Teams), voicemail, linkedin, event, meeting, contact, news, reminder, travel, note, doc, file, metric, account, inventory, deduction' },
       scope: { type: 'string', enum: ['work', 'personal'], description: 'Optional: only work or only personal items.' },
       limit: int('Max results (default 20, max 100).'),
     }, ['query']),
@@ -69,7 +70,7 @@ export const TOOLS = [
     name: 'list_messages',
     description: 'Recent email, texts, Teams/chat messages and voicemail across all of the person\'s accounts, newest first, labeled work or personal with their source.',
     input_schema: obj({
-      kind: { type: 'string', enum: ['email', 'message', 'voicemail'], description: 'Optional: only one kind' },
+      kind: { type: 'string', enum: ['email', 'message', 'voicemail', 'linkedin'], description: 'Optional: only one kind (message = iMessage, SMS and Teams chats)' },
       scope: { type: 'string', enum: ['work', 'personal'] },
       unread_only: { type: 'boolean' },
       limit: int('Max (default 40, max 200)'),
@@ -79,10 +80,17 @@ export const TOOLS = [
   },
   {
     name: 'list_contacts',
-    description: "The person's contacts (Apple, Outlook, Gmail), optionally filtered by name, email or company.",
-    input_schema: obj({ query: str('Optional name, email or company'), limit: int('Max (default 100)') }),
+    description: "The person's contacts (Apple, Outlook, Gmail), optionally filtered by name, email, company or group. Archived contacts are hidden unless include_archived is true.",
+    input_schema: obj({ query: str('Optional name, email, company or group'), limit: int('Max (default 100)'), include_archived: { type: 'boolean', description: 'Also list archived contacts (marked with archived_at).' } }),
     readOnly: true,
     run: (u, a) => data.contacts(u, a),
+  },
+  {
+    name: 'list_source_status',
+    description: "Every source feeding this person's Communication Central (Outlook, Gmail, iMessage, news...) with its status (waiting, healthy, error, paused), last push, item count and last error, plus which accounts are connected on the Connect page. Read-only; never includes credentials.",
+    input_schema: obj({}),
+    readOnly: true,
+    run: (u) => sourceStatus(u.user),
   },
   {
     name: 'personal_and_family',
@@ -110,7 +118,7 @@ export const TOOLS = [
   },
   {
     name: 'list_todos',
-    description: "The person's open to-dos and reminders with due dates.",
+    description: "The person's one to-do list: to-dos they added, meeting action items and reminders mirrored from their sources, each with due date, scope (work/personal) and source.",
     input_schema: obj({ include_done: { type: 'boolean' } }),
     readOnly: true,
     run: (u, a) => data.listTodos(u, { includeDone: !!a.include_done }),
@@ -288,7 +296,7 @@ export const TOOLS = [
     name: 'save_items',
     description: 'Save items you read from the person\'s other accounts into their dashboard, so they show up in Messages, Calendar, Contacts, Projects, News and so on. Use the source\'s own id as external_id: saving the same external_id again updates it instead of duplicating, so it is safe to re-save. Kinds: email (data.direction in/out, unread, thread_id, from_email, to), message (texts, Teams chats: data.channel), voicemail, event (starts_at, ends_at; data.location, all_day, family_member), meeting (data.action_items [{title, owner, due}]), contact (data.email, phone, company, tags, last_interaction_at), project (status; data.owner, next_step, due), news (data.topic, url), decision (author = who decided), account (status; data.account), metric (data.name, value, unit), inventory, deduction, doc (text of a file on the Mac), linkedin, travel, reminder, home, note. Up to 500 per call.',
     input_schema: obj({
-      source: str('Short id for where these came from, e.g. outlook-work, teams, gmail, yahoo, mac-calendar, icloud-calendar, apple-contacts, imessage, voicemail, linkedin, claude-meetings, fulfil, mac-files, news'),
+      source: str('Short id for where these came from, e.g. outlook-work, teams, gmail, yahoo, outlook-calendar, icloud-calendar, marlowe-family-calendar, apple-contacts, imessage, voicemail, linkedin, claude-meetings, fulfil, mac-files, news'),
       source_label: str('Friendly name for a new source, e.g. "Outlook (work)"'),
       scope: { type: 'string', enum: ['work', 'personal'], description: 'Default for items without their own scope' },
       items: {
