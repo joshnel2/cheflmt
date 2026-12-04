@@ -100,6 +100,19 @@ export const fieldsChanged = (spec, state) => {
   return !state.fields_synced || fieldsOf(spec).some((f) => !known.has(f));
 };
 
+// Fulfil won't serve the model at all: not exposed by the API (404) or the API user may not search it ("not allowed",
+// 403). Field-level 400/404s are handled before this is asked (they name a field).
+export const modelRefused = (e) => e instanceof FulfilError && e.status !== 0 && e.status !== 401 && e.status !== 429 && e.status < 500
+  && (e.status === 404 || e.status === 403 || /not allowed|access denied|permission|not found/i.test(e.message));
+
+export const UNAVAILABLE_NOTE = 'Not available from Fulfil (checked once a day)';
+
+async function markUnavailable(spec, state, e) {
+  const patch = { phase: 'unavailable', last_error: `${UNAVAILABLE_NOTE}: ${safeError(e)}`, last_run_at: new Date() };
+  await saveState({ query }, spec.key, patch);
+  Object.assign(state, patch);
+}
+
 async function checkFields(fulfil, spec, state) {
   if (state.fields_checked && !fieldsChanged(spec, state)) return true;
   let bad;
@@ -107,6 +120,10 @@ async function checkFields(fulfil, spec, state) {
     bad = await fulfil.invalidFields(spec.model, fieldsOf(spec).concat(['create_date', 'write_date']), spec.ref ? INACTIVE : undefined);
   } catch (e) {
     const fulfilSaid = e instanceof FulfilError && e.status !== 0 && e.status !== 401 && e.status !== 429;
+    if (spec.optional && modelRefused(e)) {
+      await markUnavailable(spec, state, e);
+      return false;
+    }
     if (fulfilSaid && state.last_success_at) {
       // A model that synced before: a failed re-check drops nothing. Keep the last list of missing fields (fields_checked
       // stays false, so it is tried again next run); fields new in models.js are still requested and backfilled.
@@ -115,8 +132,7 @@ async function checkFields(fulfil, spec, state) {
       return true;
     }
     if (fulfilSaid && spec.optional) {
-      await saveState({ query }, spec.key, { phase: 'unavailable', last_error: `Not available on this Fulfil instance (${safeError(e)})` });
-      state.phase = 'unavailable';
+      await markUnavailable(spec, state, e);
       return false;
     }
     throw e;
@@ -277,6 +293,11 @@ export async function runSync({ deadline = Date.now() + 240e3, fulfil = new Fulf
         if (fn === incrementalModel && st.phase !== 'incremental') { s.refetch = 'new fields: backfilling again'; return; } // picked up by the backfill pass below
         s.done = await fn(fulfil, spec, st, deadline, s);
       } catch (e) {
+        if (spec.optional && modelRefused(e)) {
+          await markUnavailable(spec, st, e).catch(() => {});
+          s.unavailable = true;
+          return;
+        }
         s.error = safeError(e);
         await saveState({ query }, spec.key, { last_error: s.error, last_run_at: new Date() }).catch(() => {});
       }
@@ -295,14 +316,34 @@ export async function runSync({ deadline = Date.now() + 240e3, fulfil = new Fulf
   });
 }
 
-// Account balances as Fulfil computes them on a date.
+// Models Fulfil refused (not exposed, or not allowed): asked once a day whether they can be read now. One that answers
+// goes back to a normal backfill; one that still refuses stays unavailable and is not a sync failure.
+async function recheckUnavailable(fulfil) {
+  const states = await ensureStates();
+  let back = 0;
+  for (const spec of MODELS) {
+    const st = states.get(spec.key);
+    if (st.phase !== 'unavailable') continue;
+    try {
+      await fulfil.searchRead(spec.model, { fields: ['id'], limit: 1, context: spec.ref ? INACTIVE : undefined });
+      await saveState({ query }, spec.key, { phase: 'backfill', backfill_started_at: null, backfill_last_id: 0, domain_variant: 0, rows_total: 0, fields_checked: false, last_error: null });
+      back++;
+    } catch (e) {
+      if (!(e instanceof FulfilError) || [0, 401, 429].includes(e.status) || e.status >= 500) throw e;
+      await markUnavailable(spec, st, e);
+    }
+  }
+  return back;
+}
+
+// Today's account balances as Fulfil computes them (Fulfil ignores a date context, so none is sent).
 async function accountBalances(fulfil, asOf) {
   let lastId = 0;
   let n = 0;
   for (;;) {
     const recs = await fulfil.searchRead('account.account', {
       domain: [['id', '>', lastId]], fields: ['debit', 'credit', 'balance'], limit: PAGE,
-      context: { ...INACTIVE, date: { __date: asOf }, to_date: { __date: asOf } },
+      context: INACTIVE,
     });
     if (recs.length) {
       const params = [];
@@ -411,9 +452,9 @@ export async function runNightly({ deadline = Date.now() + 240e3, fulfil = new F
     };
     // Every model's fields are re-checked on the next sync, so a field skipped after an error is tried again.
     await query("UPDATE valley.sync_state SET fields_checked = false WHERE phase <> 'unavailable'");
-    const opening = addDays(backfillFrom(), -1);
-    const have = (await query('SELECT 1 FROM valley.account_balance WHERE as_of = $1 LIMIT 1', [opening])).rowCount;
-    if (!have) await step('opening_balances', () => accountBalances(fulfil, opening));
+    await step('unavailable_models', () => recheckUnavailable(fulfil));
+    // Fulfil ignores the date/fiscal-year context on balance reads, so only today's balances are read; earlier dates
+    // are worked out from them and the synced journal items (ledger.js balancesOn).
     await step('balances', () => accountBalances(fulfil, asOf));
     await step('inventory', () => inventorySnapshot(fulfil, asOf, deadline));
     await step('open_invoices', () => refreshOpenInvoices(fulfil, deadline));
@@ -462,7 +503,7 @@ export async function runWeekly({ deadline = Date.now() + 240e3, fulfil = new Fu
 export async function requestHistoryReload() {
   await migrate();
   const r = await query(`UPDATE valley.sync_state SET phase = 'backfill', backfill_started_at = NULL, backfill_last_id = 0, domain_variant = 0,
-      rows_total = 0, fields_checked = false, updated_at = now()`);
+      rows_total = 0, fields_checked = false, updated_at = now() WHERE phase <> 'unavailable'`);
   return { models: r.rowCount };
 }
 

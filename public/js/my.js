@@ -51,7 +51,7 @@ async function load() {
   if (h) {
     head.push(
       { label: `Valley revenue (${fmtPeriod(h.month)})`, value: money(h.invoiced_revenue), sub: delta(h.invoiced_revenue, h.invoiced_revenue_prior, prevMonthName(h.month)) },
-      { label: 'Valley cash today', value: h.cash_accounts_found ? money(h.cash_today) : '—', sub: h.cash_accounts_found ? '' : 'no cash accounts identified yet', tone: h.cash_today < 0 ? 'bad' : '', badge: est },
+      { label: 'Valley cash today', value: h.cash_accounts_found ? money(h.cash_today) : '—', sub: h.cash_accounts_found ? 'Bank activity not available from Fulfil, so balance may be stale' : 'no cash accounts identified yet', tone: h.cash_today < 0 ? 'bad' : '', badge: est },
       { label: 'Valley receivables', value: money(h.receivables), sub: `${money(h.receivables_over_60)} over 60 days${h.dso_days !== null ? ` · DSO ${h.dso_days}` : ''}`, tone: h.receivables_over_60 > 0 ? 'warn' : '' },
       { label: 'Valley bills due (7 days)', value: money(h.payables_due_7), sub: `${money(h.payables)} open` },
     );

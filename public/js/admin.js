@@ -27,9 +27,9 @@ async function loadValley() {
     const last = runs[0];
     $('#valley-note').textContent = last ? `Last run: ${last.job} ${ago(last.started_at)}${last.ok === false ? ' (with errors)' : ''}` : 'No runs yet.';
     $('#valley').innerHTML = `<thead><tr><th>Model</th><th>Phase</th><th class="num">Rows</th><th>Last success</th><th>Problem</th></tr></thead><tbody>
-      ${models.map((m) => `<tr><td><code>${esc(m.model)}</code></td><td><span class="chip ${m.phase === 'incremental' ? 'good' : m.phase === 'unavailable' ? '' : 'warn'}">${esc(m.phase)}</span></td>
+      ${models.map((m) => `<tr><td><code>${esc(m.model)}</code></td><td><span class="chip ${m.phase === 'incremental' ? 'good' : m.phase === 'unavailable' ? '' : 'warn'}">${esc(m.phase === 'unavailable' ? 'not available from Fulfil' : m.phase)}</span></td>
         <td class="num">${Number(m.rows_total).toLocaleString()}</td><td>${esc(ago(m.last_success_at))}</td>
-        <td class="small">${esc(m.last_error || '')}${m.invalid_fields?.length ? `<br><span class="muted">fields not on this instance: ${esc(m.invalid_fields.join(', '))}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing synced yet.</td></tr>'}</tbody>`;
+        <td class="small">${m.phase === 'unavailable' ? `<span class="muted">Fulfil doesn't serve this model to the API; checked once a day${m.last_run_at ? `, last ${esc(ago(m.last_run_at))}` : ''}. Not a failure.</span>` : esc(m.last_error || '')}${m.invalid_fields?.length ? `<br><span class="muted">fields not on this instance: ${esc(m.invalid_fields.join(', '))}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing synced yet.</td></tr>'}</tbody>`;
   } catch (ex) {
     $('#valley-note').textContent = ex.message;
     $('#valley').innerHTML = '';

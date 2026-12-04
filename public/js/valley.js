@@ -97,10 +97,10 @@ const VIEWS = {
       ])}
       <h2 class="tile-head">Right now <span class="muted small">(${esc(asOfToday(d.cash_today_as_of))}, not affected by the period)</span></h2>
       ${tiles([
-        { label: 'Cash today', value: d.cash_accounts_found ? money(d.cash_today) : '—', sub: d.cash_accounts_found ? `${d.cash_accounts_found} bank/cash account${d.cash_accounts_found > 1 ? 's' : ''} · partial (bank activity not in Fulfil)` : 'No cash accounts identified yet', tone: d.cash_today < 0 ? 'bad' : '', badge: est },
+        { label: 'Cash today', value: d.cash_accounts_found ? money(d.cash_today) : '—', sub: d.cash_accounts_found ? `${d.cash_accounts_found} bank/cash account${d.cash_accounts_found > 1 ? 's' : ''} · ${d.cash_note || 'partial (bank activity not in Fulfil)'}` : 'No cash accounts identified yet', tone: d.cash_today < 0 ? 'bad' : '', badge: 'may be stale' },
         { label: 'Receivables open', value: money(h.receivables.open_total), sub: `${money(h.receivables.over_60_days_past_due)} over 60 days past due${olderSub(h.receivables)}`, tone: h.receivables.over_60_days_past_due > 0 ? 'warn' : '', badge: h.receivables.estimated ? 'estimate' : '' },
         { label: 'Payables open', value: money(h.payables.open_total), sub: `${money(h.payables.due_within_7_days_or_overdue)} due in 7 days or overdue${olderSub(h.payables)}`, badge: h.payables.estimated ? 'estimate' : '' },
-        { label: 'Inventory at cost', value: h.inventory.value === null ? '—' : money(h.inventory.value), sub: h.inventory.as_of ? `as of ${day(h.inventory.as_of)}` : 'first snapshot tonight' },
+        { label: 'Inventory at cost', value: h.inventory.value === null ? '—' : money(h.inventory.value), sub: h.inventory.as_of ? `${h.inventory.scope ? `${h.inventory.scope} · ` : ''}as of ${day(h.inventory.as_of)}` : 'first snapshot tonight', badge: h.inventory.scope ? 'all companies' : '' },
         { label: 'Open orders', value: fmtNum(h.open_orders.count), sub: `${money(h.open_orders.untaxed)} not yet shipped or invoiced` },
         { label: 'Shipped, not invoiced', value: fmtNum(h.shipped_not_invoiced.count), sub: money(h.shipped_not_invoiced.untaxed), tone: h.shipped_not_invoiced.count ? 'warn' : '' },
       ])}
@@ -269,14 +269,14 @@ const VIEWS = {
       ${d.accounts_note ? `<div class="notice">${esc(d.accounts_note)}</div>` : ''}
       <h2 class="tile-head">${esc(span(d))} <span class="muted small">(from Fulfil's journal: partial)</span></h2>
       ${tiles([
-        { label: 'Cash at start', value: money(pc.opening), sub: `end of ${day(pc.opening_as_of)}`, badge: est },
+        { label: 'Cash at start', value: pc.opening === null ? 'no data' : money(pc.opening), sub: pc.opening_note || `end of ${day(pc.opening_as_of)}`, badge: est },
         { label: 'Cash in', value: money(pc.cash_in), sub: 'posted to cash accounts', badge: est },
         { label: 'Cash out', value: money(pc.cash_out), sub: 'posted to cash accounts', badge: est },
-        { label: 'Cash at end', value: money(pc.closing), sub: `${pc.net_change >= 0 ? '+' : ''}${money(pc.net_change)} over the period`, tone: pc.closing < 0 ? 'bad' : '', badge: est },
+        { label: 'Cash at end', value: money(pc.closing), sub: pc.net_change === null ? 'no opening balance to compare' : `${pc.net_change >= 0 ? '+' : ''}${money(pc.net_change)} over the period`, tone: pc.closing < 0 ? 'bad' : '', badge: est },
       ])}
       <h2 class="tile-head">Today and ahead <span class="muted small">(${esc(asOfToday(d.cash_today_as_of))}, not affected by the period)</span></h2>
       ${tiles([
-        { label: 'Cash today', value: money(d.cash_today), sub: `${d.accounts.length} account${d.accounts.length === 1 ? '' : 's'}`, tone: d.cash_today < 0 ? 'bad' : '', badge: est },
+        { label: 'Cash today', value: money(d.cash_today), sub: `${d.accounts.length} account${d.accounts.length === 1 ? '' : 's'} · ${d.cash_note || ''}`, tone: d.cash_today < 0 ? 'bad' : '', badge: 'may be stale' },
         { label: 'Lowest week ahead', value: money(f.lowest_week?.closing), sub: f.lowest_week ? `week of ${fmtPeriod(f.lowest_week.week_start)}` : '', tone: f.lowest_week?.closing < 0 ? 'bad' : '', badge: est },
         { label: 'Weeks below zero', value: String(f.weeks_below_zero), sub: 'of the next 13', tone: f.weeks_below_zero ? 'bad' : 'good', badge: est },
         { label: 'Cash in 13 weeks', value: money(f.weeks.at(-1)?.closing), badge: est },
@@ -309,8 +309,9 @@ const VIEWS = {
       $('#view').innerHTML = `<div class="notice">${esc('No inventory snapshot yet. It is taken nightly from Fulfil, so the first one appears after tonight\'s run.')}</div><div class="vgrid">${fig('c-gl')}</div>`;
     } else {
       $('#view').innerHTML = `
+        ${d.stock_scope_note ? `<div class="notice">${esc(d.stock_scope_note)}</div>` : ''}
         ${tiles([
-          { label: 'Inventory at cost', value: money(d.total_value), sub: `Company total as of ${d.snapshot_date}${perWh ? '' : ' · counted once'}` },
+          { label: 'Inventory at cost', value: money(d.total_value), sub: `${d.stock_scope || 'Company total'} · as of ${d.snapshot_date}${perWh ? '' : ' · counted once'}`, badge: d.stock_scope ? 'all companies' : '' },
           { label: 'Turns (annualized)', value: x.turns_annualized === null ? '—' : `${x.turns_annualized}×`, sub: `COGS last 90 days (${x.cogs_basis})` },
           { label: 'Days on hand', value: x.days_on_hand === null ? '—' : `${x.days_on_hand}` },
           { label: 'No sales in 90 days', value: money(x.slow_mover_value), tone: x.slow_mover_value > 0 ? 'warn' : '' },
@@ -393,7 +394,10 @@ const VIEWS = {
         ${fig('c-ni')}
         ${panel(`${h2('Balance sheet', `As of ${day(bs.as_of)} (end of the period)${bs.partial ? ' · partial: opening balances not loaded yet' : ''}`)}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(
           [['cash', 'Cash'], ['ar', 'Receivables'], ['inventory', bs.inventory_flag ? `Inventory ▲ flagged: stock on hand is ${money(bs.inventory_flag.stock)}` : 'Inventory'], ['asset', 'Other assets'], ['ap', 'Payables'], ['liability', 'Other liabilities'], ['equity', 'Equity (booked)'],
-            ['current_year_earnings', `Current-year earnings (since ${day(bs.fiscal_year_start)})`], ['total_equity', 'Total equity']].filter(([k]) => bs[k] !== undefined && bs[k] !== null).map(([k, l]) => ({ l, v: bs[k] })),
+            ['current_year_earnings', `Current-year earnings (since ${day(bs.fiscal_year_start)})`],
+            ['prior_year_earnings_unclosed', 'Prior-year earnings not closed to retained earnings (from Fulfil)'], ['total_equity', 'Total equity'],
+            ['total_assets', 'Total assets'], ['total_liabilities_and_equity', 'Total liabilities and equity']]
+            .filter(([k]) => bs[k] !== undefined && bs[k] !== null && !(k === 'prior_year_earnings_unclosed' && !bs[k])).map(([k, l]) => ({ l, v: bs[k] })),
           [{ key: 'l', label: 'Category', fmt: (v) => v }, { key: 'v', label: 'Balance', num: true, fmt: money }])}`)}
         ${panel(`${h2('Reconciliation checks', 'Open invoices vs the general ledger, as of today.')}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(d.reconciliation, [{ key: 'check', label: 'Check' }, { key: 'subledger', label: 'Sub-ledger', num: true, fmt: money },
           { key: 'ledger', label: 'Ledger', num: true, fmt: money }, { key: 'difference', label: 'Difference', num: true, fmt: money },

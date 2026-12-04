@@ -7,7 +7,7 @@ import { todayET, backfillFrom } from './sync.js';
 import {
   ready, range, meta, money, qty, lim, partyNames, nameOf, BOOKED_SALE, OPEN_SALE, POSTED_INVOICE, CLOSED_INVOICE, OPEN_PO,
 } from './queries.js';
-import { incomeStatement, categoryBalances, monthEndSeries, accountsInCategory, accountCategories, accountNet, natural } from './ledger.js';
+import { incomeStatement, categoryBalances, monthEndSeries, accountsInCategory, accountCategories, accountNet, natural, historyStart } from './ledger.js';
 
 const DAY = 86400e3;
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
@@ -119,7 +119,10 @@ export async function margin({ from, to, limit } = {}) {
 }
 
 // ---------------------------------------------------------------- cash and the 13-week forecast
+export const CASH_STALE_NOTE = 'Bank activity not available from Fulfil, so balance may be stale.';
+
 export async function cashNow(asOf = todayET()) {
+  if (asOf < historyStart()) return { as_of: asOf, total: null, no_data: true, accounts: [] };
   const accounts = await accountsInCategory('cash', asOf);
   return { as_of: asOf, total: accounts.reduce((t, a) => t + a.balance, 0), accounts };
 }
@@ -240,8 +243,13 @@ export async function cash({ from, to, other_weekly } = {}) {
     ...(await meta()), from: r.from, to: r.to,
     cash_today: money(now.total), cash_today_as_of: today,
     accounts: now.accounts.map((a) => ({ ...a, balance: money(a.balance) })),
-    period: { opening: money(opening.total), opening_as_of: opening.as_of, closing: money(closing.total), closing_as_of: closing.as_of, cash_in: money(tin), cash_out: money(tout), net_change: money(closing.total - opening.total) },
-    month_end: series.map((x) => ({ month: x.month, cash: money(x.cash), partial: x.partial })),
+    cash_note: CASH_STALE_NOTE,
+    period: {
+      opening: money(opening.total), opening_as_of: opening.as_of, closing: money(closing.total), closing_as_of: closing.as_of, cash_in: money(tin), cash_out: money(tout),
+      net_change: opening.no_data ? null : money(closing.total - opening.total),
+      ...(opening.no_data ? { opening_note: `No balance before ${historyStart()}: the synced history starts ${backfillFrom()}.` } : {}),
+    },
+    month_end: series.map((x) => ({ month: x.month, cash: money(x.cash), partial: x.partial, ...(x.no_data ? { no_data: true } : {}) })),
     weekly_movement: weekly,
     weekly_movement_from: weekStart,
     forecast: fc,
@@ -322,7 +330,7 @@ export async function inventoryDetail({ from, to, limit } = {}) {
   return {
     snapshot_date: last, value: money(value),
     snapshot_trend: trend.rows.map((x) => ({ as_of: x.as_of, value: money(x.v) })),
-    ledger_month_end: gl.map((x) => ({ month: x.month, inventory: money(x.inventory), partial: x.partial })),
+    ledger_month_end: gl.map((x) => ({ month: x.month, inventory: money(x.inventory), partial: x.partial, ...(x.no_data ? { no_data: true } : {}) })),
     cogs_last_90_days: money(c90.cogs), cogs_basis: c90.basis,
     turns_annualized: value && c90.cogs ? Math.round(((c90.cogs * 365) / 90 / value) * 10) / 10 : null,
     days_on_hand: value && c90.cogs ? Math.round(value / (c90.cogs / 90)) : null,
@@ -410,7 +418,8 @@ export function inventoryGap(stock, ledger, asOf) {
   return {
     ledger: money(ledger), stock: money(stock), stock_as_of: asOf, difference: money(diff),
     note: `Check the inventory accounts: the ledger shows ${fmt(ledger)} of inventory but stock on hand at cost is ${fmt(stock)} (${asOf}), a gap of ${fmt(Math.abs(diff))}. `
-      + 'The balance sheet\'s inventory (and total assets) include the ledger figure, so treat them as unreliable until the accounts categorized as inventory are checked in Admin → Valley accounts.',
+      + 'The balance sheet\'s inventory (and total assets) include the ledger figure, so treat them as unreliable until the accounts categorized as inventory are checked in Admin → Valley accounts. '
+      + 'Note the stock figure is for all companies in Fulfil (not Valley-only), since Fulfil returns the same stock for every warehouse.',
   };
 }
 
@@ -439,7 +448,7 @@ export async function statements({ from, to } = {}) {
   ];
   let inventoryFlag = null;
   if (invSnap.rows[0]) {
-    const row = check(`Inventory: stock valued at cost (${invSnap.rows[0].as_of}) vs inventory accounts`, Number(invSnap.rows[0].v), invGl, 'Stock is valued at current cost price; the ledger at historical cost, so small differences are normal.');
+    const row = check(`Inventory: stock valued at cost (${invSnap.rows[0].as_of}, all companies in Fulfil) vs inventory accounts`, Number(invSnap.rows[0].v), invGl, 'Stock is valued at current cost price; the ledger at historical cost, so small differences are normal.');
     inventoryFlag = inventoryGap(Number(invSnap.rows[0].v), invGl, invSnap.rows[0].as_of);
     if (inventoryFlag) Object.assign(row, { ok: false, flagged: true, note: inventoryFlag.note });
     recon.push(row);
@@ -453,7 +462,15 @@ export async function statements({ from, to } = {}) {
     balance_sheet: {
       as_of: r.to, partial: bs.partial, fiscal_year_start: bs.fiscal_year_start,
       ...Object.fromEntries(Object.entries(bs.by_category).map(([k, v]) => [k, money(v)])),
-      total_equity: money((bs.by_category.equity || 0) + (bs.by_category.current_year_earnings || 0)),
+      ...(bs.no_data ? { no_data: true, note: `No balances before ${historyStart()}: the synced history starts ${backfillFrom()}.` } : {
+        total_assets: money(bs.totals.total_assets),
+        total_liabilities: money(bs.totals.total_liabilities),
+        total_equity: money(bs.totals.total_equity),
+        total_liabilities_and_equity: money(bs.totals.total_liabilities + bs.totals.total_equity),
+        // Balances by construction: the unclosed prior-year line is the difference (0 once Fulfil's years are closed).
+        balances: true,
+      }),
+      ...(bs.unclosed_note ? { unclosed_years: bs.unclosed_years, unclosed_note: bs.unclosed_note } : {}),
       ...(inventoryFlag ? { inventory_flag: inventoryFlag } : {}),
     },
     reconciliation: recon,
@@ -462,7 +479,8 @@ export async function statements({ from, to } = {}) {
     notes: [
       ...(is.guessed_mapping ? ['Some accounts are categorized by a guess from their type, name or number; check them in Admin → Valley accounts.'] : []),
       JOURNAL_NOTE,
-      ...(bs.partial ? [`Balances start from zero on ${backfillFrom()} because Fulfil's opening balances haven't been read yet (the nightly job does this).`] : []),
+      ...(bs.unclosed_note ? [bs.unclosed_note] : []),
+      ...(bs.partial && !bs.no_data ? [`Balances start from zero on ${backfillFrom()} because Fulfil's balances haven't been read yet (the nightly job does this).`] : []),
     ],
   };
 }

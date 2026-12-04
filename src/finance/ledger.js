@@ -108,23 +108,50 @@ export async function incomeStatement(from, to) {
   };
 }
 
-// Balance of every account at the end of `asOf`: the latest Fulfil-reported snapshot on or before the date, plus
-// posted journal items after it. Without any snapshot it starts at zero from the backfill date (partial).
+// Balance of every account at the end of `asOf`. Fulfil ignores the date (and fiscal-year) context on balance reads, so
+// every balance it gives is "as of when it was read". The latest such read is the anchor and earlier dates are rolled
+// back from it with the synced journal items: balance at D = balance read at T - items dated after D that existed at T
+// + items created after T dated on or before D. Dates before the synced history (earlier than the day before
+// FULFIL_BACKFILL_FROM) can't be worked out and come back as no_data. Without any read yet: journal items from the start
+// of the history (partial).
+async function anchor() {
+  const r = (await query('SELECT as_of, max(synced_at) AS t FROM valley.account_balance WHERE as_of = (SELECT max(as_of) FROM valley.account_balance) GROUP BY as_of')).rows[0];
+  return r ? { as_of: r.as_of, at: r.t } : null;
+}
+
+// Net debit per account of posted items: dated after `after` (and on or before `upTo` when given), created at or
+// before `createdBy` / after `createdAfter` when given.
+async function netLines({ after, upTo, createdBy, createdAfter, accounts }) {
+  const where = [POSTED];
+  const params = [];
+  const p = (v) => { params.push(v); return `$${params.length}`; };
+  if (after) where.push(`${LINE_DATE} > ${p(after)}`);
+  if (upTo) where.push(`${LINE_DATE} <= ${p(upTo)}`);
+  if (createdBy) where.push(`coalesce(ml.create_date, ml.synced_at) <= ${p(createdBy)}`);
+  if (createdAfter) where.push(`coalesce(ml.create_date, ml.synced_at) > ${p(createdAfter)}`);
+  if (accounts) where.push(`ml.account_id = ANY(${p(accounts)})`);
+  const r = await query(`SELECT ml.account_id, coalesce(sum(ml.debit),0) - coalesce(sum(ml.credit),0) AS net
+    FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id WHERE ${where.join(' AND ')} GROUP BY 1`, params);
+  return r.rows.map((x) => [x.account_id, Number(x.net)]);
+}
+
+export const historyStart = () => addDays(backfillFrom(), -1);
+
 export async function balancesOn(asOf) {
-  const snap = (await query('SELECT max(as_of) AS d FROM valley.account_balance WHERE as_of <= $1', [asOf])).rows[0].d;
+  const start = historyStart();
   const base = new Map();
-  if (snap) {
+  if (asOf < start) return { as_of: asOf, from_snapshot: null, partial: true, no_data: true, balances: base };
+  const a = await anchor();
+  const add = (rows, sign) => { for (const [id, v] of rows) base.set(id, (base.get(id) || 0) + sign * v); };
+  if (a) {
     // Only the reporting company's accounts (balances are per account, and accounts are per company).
-    for (const r of (await query('SELECT account_id, balance FROM valley.account_balance WHERE as_of = $1 AND account_id IN (SELECT id FROM valley.v_account)', [snap])).rows) base.set(r.account_id, Number(r.balance || 0));
+    for (const r of (await query('SELECT account_id, balance FROM valley.account_balance WHERE as_of = $1 AND account_id IN (SELECT id FROM valley.v_account)', [a.as_of])).rows) base.set(r.account_id, Number(r.balance || 0));
+    add(await netLines({ after: asOf, createdBy: a.at }), -1);
+    add(await netLines({ upTo: asOf, after: start, createdAfter: a.at }), 1);
+  } else {
+    add(await netLines({ after: start, upTo: asOf }), 1);
   }
-  const after = snap || addDays(backfillFrom(), -1);
-  if (after < asOf) {
-    const r = await query(`SELECT ml.account_id, coalesce(sum(ml.debit),0) - coalesce(sum(ml.credit),0) AS net
-      FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
-      WHERE ${LINE_DATE} > $1 AND ${LINE_DATE} <= $2 AND ${POSTED} GROUP BY 1`, [after, asOf]);
-    for (const x of r.rows) base.set(x.account_id, (base.get(x.account_id) || 0) + Number(x.net));
-  }
-  return { as_of: asOf, from_snapshot: snap, partial: !snap, balances: base };
+  return { as_of: asOf, from_snapshot: a?.as_of || null, partial: !a, no_data: false, balances: base };
 }
 
 // The start of the fiscal year containing asOf (the reporting company's, from Fulfil); 1 January when none is synced.
@@ -137,28 +164,56 @@ export async function fiscalYearStart(asOf) {
 }
 
 // Current-year earnings on a date: income-statement accounts from the fiscal-year start through asOf (credit = profit).
-// Fulfil reports income-statement balances for the fiscal year of the date asked, so a snapshot taken inside this
-// fiscal year is the starting point; journal items after it are added. Without one, journal items from the fiscal-year
-// start (or the start of the synced history, whichever is later: then partial).
+// Fulfil's income-statement balances cover the current fiscal year, so when asOf is in the same fiscal year as the
+// latest balance read, earnings are rolled back from it like any balance. For an earlier fiscal year they are summed
+// from journal items (partial when that year started before the synced history).
 export async function currentYearEarnings(asOf, cats) {
   cats = cats || (await accountCategories());
   const fy = await fiscalYearStart(asOf);
   const plIds = [...cats.values()].filter((a) => PL.includes(a.category)).map((a) => a.id);
   if (!plIds.length) return { as_of: asOf, fiscal_year_start: fy, amount: 0, partial: false };
-  const snap = (await query('SELECT max(as_of) AS d FROM valley.account_balance WHERE as_of <= $1 AND as_of >= $2', [asOf, fy])).rows[0].d;
-  let net = 0;
-  if (snap) net += Number((await query('SELECT coalesce(sum(balance),0) AS v FROM valley.account_balance WHERE as_of = $1 AND account_id = ANY($2)', [snap, plIds])).rows[0].v);
-  const start = snap ? addDays(snap, 1) : [fy, backfillFrom()].sort().at(-1);
-  if (start <= asOf) {
-    net += Number((await query(`SELECT coalesce(sum(ml.debit),0) - coalesce(sum(ml.credit),0) AS v
-      FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
-      WHERE ml.account_id = ANY($1) AND ${LINE_DATE} BETWEEN $2 AND $3 AND ${POSTED}`, [plIds, start, asOf])).rows[0].v);
+  const sum = (rows) => rows.reduce((t, [, v]) => t + v, 0);
+  const a = await anchor();
+  if (a && a.as_of >= asOf && (await fiscalYearStart(a.as_of)) === fy) {
+    const snap = Number((await query('SELECT coalesce(sum(balance),0) AS v FROM valley.account_balance WHERE as_of = $1 AND account_id = ANY($2)', [a.as_of, plIds])).rows[0].v);
+    const net = snap - sum(await netLines({ after: asOf, createdBy: a.at, accounts: plIds }))
+      + sum(await netLines({ after: addDays(fy, -1), upTo: asOf, createdAfter: a.at, accounts: plIds }));
+    return { as_of: asOf, fiscal_year_start: fy, amount: -net, partial: false };
   }
-  return { as_of: asOf, fiscal_year_start: fy, amount: -net, partial: !snap && fy < backfillFrom() };
+  const from = [fy, backfillFrom()].sort().at(-1);
+  const net = sum(await netLines({ after: addDays(from, -1), upTo: asOf, accounts: plIds }));
+  return { as_of: asOf, fiscal_year_start: fy, amount: -net, partial: fy < backfillFrom() };
+}
+
+const ASSETS = ['cash', 'ar', 'inventory', 'asset'];
+const LIABILITIES = ['ap', 'liability'];
+
+// Prior years' profit that Fulfil never closed to retained earnings. Fulfil's balance-sheet accounts carry every year's
+// activity, but income-statement accounts only the current year's, and the closing entries that would move each
+// year's profit into equity were never posted. So assets ≠ liabilities + equity + current-year earnings, and the
+// difference is exactly the unclosed profit. It is shown as its own equity line (natural sign: credit = profit), and is
+// 0 once the years are closed in Fulfil. Pure, for the tests.
+export function closeBalanceSheet(byCategory) {
+  const sumOf = (cs) => cs.reduce((t, c) => t + (byCategory[c] || 0), 0);
+  const assets = sumOf(ASSETS);
+  const liabilities = sumOf(LIABILITIES);
+  const booked = (byCategory.equity || 0) + (byCategory.current_year_earnings || 0);
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const prior = r2(assets - liabilities - booked);
+  return { total_assets: r2(assets), total_liabilities: r2(liabilities), prior_year_earnings_unclosed: prior === 0 ? 0 : prior, total_equity: r2(booked + prior) };
+}
+
+// Fiscal years before `fy` that aren't closed in Fulfil (the reporting company's).
+async function unclosedYears(fy) {
+  const r = await query(`SELECT name, start_date, end_date FROM valley.fiscalyear
+    WHERE end_date < $1 AND coalesce(state, '') NOT IN ('close', 'closed', 'locked')
+      AND ((SELECT company_id FROM valley.scope WHERE id = 1) IS NULL OR company_id IS NULL OR company_id = (SELECT company_id FROM valley.scope WHERE id = 1))
+    ORDER BY start_date`, [fy]);
+  return r.rows.map((x) => x.name || String(x.start_date).slice(0, 4));
 }
 
 // Balance (natural sign) per category on a date. With { earnings: true } the balance sheet also gets
-// current_year_earnings (part of equity), so assets = liabilities + equity + current-year earnings.
+// current_year_earnings and prior_year_earnings_unclosed (both part of equity), so it balances.
 export async function categoryBalances(asOf, { earnings = false } = {}) {
   const [cats, b] = await Promise.all([accountCategories(), balancesOn(asOf)]);
   const out = {};
@@ -167,19 +222,31 @@ export async function categoryBalances(asOf, { earnings = false } = {}) {
     if (c === 'ignore' || PL.includes(c)) continue;
     out[c] = (out[c] || 0) + natural(c, v);
   }
-  if (!earnings) return { as_of: asOf, partial: b.partial, by_category: out };
+  const head = { as_of: asOf, partial: b.partial, ...(b.no_data ? { no_data: true } : {}) };
+  if (!earnings || b.no_data) return { ...head, by_category: out };
   const e = await currentYearEarnings(asOf, cats);
   out.current_year_earnings = e.amount;
-  return { as_of: asOf, partial: b.partial || e.partial, fiscal_year_start: e.fiscal_year_start, by_category: out };
+  const closed = closeBalanceSheet(out);
+  out.prior_year_earnings_unclosed = closed.prior_year_earnings_unclosed;
+  const years = closed.prior_year_earnings_unclosed ? await unclosedYears(e.fiscal_year_start) : [];
+  return {
+    ...head, partial: b.partial || e.partial, fiscal_year_start: e.fiscal_year_start, by_category: out, totals: closed,
+    ...(closed.prior_year_earnings_unclosed ? {
+      unclosed_years: years,
+      unclosed_note: `"Prior-year earnings not closed to retained earnings" is there because ${years.length ? `Valley's fiscal year${years.length > 1 ? 's' : ''} ${years.length > 1 ? `${years[0]} to ${years.at(-1)}` : years[0]} ${years.length > 1 ? "haven't" : "hasn't"}` : "earlier fiscal years haven't"} been closed in Fulfil, so their profit was never moved to retained earnings. The accountant should close them in Fulfil; the line then drops to $0.`,
+    } : {}),
+  };
 }
 
-// Month-end balances for some categories, for trend lines (one query per month; at most ~13 months).
+// Month-end balances for some categories, for trend lines (one query per month; at most ~13 months). Months that end
+// before the synced history have no data (null), rather than a made-up flat line.
 export async function monthEndSeries(categories, months) {
   const out = [];
   for (const m of months) {
     const end = m.end;
     const cb = await categoryBalances(end);
-    out.push({ month: m.month, as_of: end, partial: cb.partial, ...Object.fromEntries(categories.map((c) => [c, cb.by_category[c] || 0])) });
+    if (cb.no_data) out.push({ month: m.month, as_of: end, no_data: true, ...Object.fromEntries(categories.map((c) => [c, null])) });
+    else out.push({ month: m.month, as_of: end, partial: cb.partial, ...Object.fromEntries(categories.map((c) => [c, cb.by_category[c] || 0])) });
   }
   return out;
 }

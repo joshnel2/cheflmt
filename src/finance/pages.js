@@ -32,7 +32,7 @@ export function params(p = {}) {
 // Month-end balances of the balance-sheet lines that the pages trend (cash, AR, AP, inventory).
 async function balanceTrend(r, categories) {
   const series = await monthEndSeries(categories, a.monthsIn(r.from, r.to));
-  return series.map((x) => ({ month: x.month, as_of: x.as_of, partial: x.partial, ...Object.fromEntries(categories.map((c) => [c, q.money(x[c])])) }));
+  return series.map((x) => ({ month: x.month, as_of: x.as_of, partial: x.partial, ...(x.no_data ? { no_data: true } : {}), ...Object.fromEntries(categories.map((c) => [c, q.money(x[c])])) }));
 }
 
 async function monthlySales(r) {
@@ -50,7 +50,7 @@ const BUILD = {
       headline: head,
       period_ledger: { revenue: q.money(t.revenue), gross_profit: q.money(t.gross_profit), gross_margin_pct: t.revenue ? Math.round((t.gross_profit / t.revenue) * 1000) / 10 : null, net_income: q.money(t.net_income) },
       journal_note: a.JOURNAL_NOTE,
-      cash_today: q.money(cashToday.total), cash_today_as_of: cashToday.as_of, cash_accounts_found: cashToday.accounts.length,
+      cash_today: q.money(cashToday.total), cash_today_as_of: cashToday.as_of, cash_accounts_found: cashToday.accounts.length, cash_note: a.CASH_STALE_NOTE,
       monthly_sales: months,
       income_statement: is.months.map((m) => ({ month: m.month, revenue: q.money(m.revenue), gross_profit: q.money(m.gross_profit), gross_margin_pct: m.gross_margin_pct === null ? null : Math.round(m.gross_margin_pct * 10) / 10, net_income: q.money(m.net_income) })),
       balances: bal,
@@ -61,7 +61,7 @@ const BUILD = {
   },
   async receivables(r) {
     const [ar, late, bal, sni] = await Promise.all([q.receivables({ limit: 15, ...r }), a.collections({ limit: 25 }), balanceTrend(r, ['ar']), a.shippedNotInvoiced({ limit: 15 })]);
-    return { ...ar, collections: late, month_end: bal.map((x) => ({ month: x.month, ar: x.ar, partial: x.partial })), shipped_not_invoiced: sni };
+    return { ...ar, collections: late, month_end: bal.map((x) => ({ month: x.month, ar: x.ar, partial: x.partial, ...(x.no_data ? { no_data: true } : {}) })), shipped_not_invoiced: sni };
   },
   async sales(r) {
     const [months, weeks, cust, prod, chan, open, sni] = await Promise.all([
@@ -73,7 +73,7 @@ const BUILD = {
   margin: (r) => a.margin({ ...r, limit: 12 }),
   async payables(r) {
     const [ap, sched, bal] = await Promise.all([q.payables({ limit: 15, ...r }), a.payablesSchedule(), balanceTrend(r, ['ap'])]);
-    return { ...ap, schedule: sched, month_end: bal.map((x) => ({ month: x.month, ap: x.ap, partial: x.partial })) };
+    return { ...ap, schedule: sched, month_end: bal.map((x) => ({ month: x.month, ap: x.ap, partial: x.partial, ...(x.no_data ? { no_data: true } : {}) })) };
   },
   cash: (r, p) => a.cash({ ...r, other_weekly: p.other_weekly }),
   async inventory(r) {

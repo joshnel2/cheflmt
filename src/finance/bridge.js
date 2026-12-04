@@ -57,7 +57,7 @@ export async function valleySeries(user) {
       point('Valley cash today', '$', h.cash_today, est),
       point('Valley receivables', '$', h.receivables),
       point('Valley payables', '$', h.payables),
-      point('Valley inventory value', '$', h.inventory),
+      point('Inventory value (all companies in Fulfil)', '$', h.inventory),
     ].filter((x) => x && x.points.length);
   })) || [];
 }

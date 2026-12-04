@@ -76,9 +76,19 @@ export async function dataStatus() {
   return {
     ...(await meta()),
     jobs: Object.fromEntries(runs.rows.map((x) => [x.job, x.last_ok])),
-    models: r.rows.map((x) => ({ model: x.model, phase: x.phase, last_success_at: x.last_success_at, rows: Number(x.rows_total), has_error: !!x.last_error })),
+    models: r.rows.map((x) => ({
+      model: x.model, phase: x.phase, last_success_at: x.last_success_at, rows: Number(x.rows_total),
+      has_error: !!x.last_error && x.phase !== 'unavailable',
+      ...(x.phase === 'unavailable' ? { available: false, note: 'Not available from Fulfil (checked once a day); not a sync failure.' } : {}),
+    })),
   };
 }
+
+// Stock comes from Fulfil's on-hand quantities, which this instance gives company-wide: every warehouse answers with
+// the same products and value, whichever company owns it. Until a Valley-only figure can be worked out (it would need
+// opening quantities per warehouse, which the synced stock moves don't have), stock figures are labelled as such.
+export const STOCK_SCOPE = 'All companies in Fulfil (not Valley-only)';
+export const STOCK_SCOPE_NOTE = 'Fulfil returns the same stock for every warehouse, so this is the stock of every company in Fulfil, not just Valley\'s warehouses (VFS HQ, Malvern, Savory, Lambs Lab, Amazon FBA).';
 
 // ---------------------------------------------------------------- overview
 async function monthFigures(from, to) {
@@ -158,7 +168,7 @@ export async function overview({ month, from, to } = {}) {
     prior_month: before, // older name, kept for callers that read it
     receivables: { as_of: today, open_total: money(ar.rows[0].total), over_60_days_past_due: money(ar.rows[0].over60), ...qualityTile(arq) },
     payables: { as_of: today, open_total: money(ap.rows[0].total), due_within_7_days_or_overdue: money(ap.rows[0].due7), ...qualityTile(apq) },
-    inventory: inv.rows[0] ? { value: money(inv.rows[0].v), as_of: inv.rows[0].as_of, basis: 'Company total, counted once (not summed across warehouses).' } : { value: null, note: 'No inventory snapshot yet (taken nightly).' },
+    inventory: inv.rows[0] ? { value: money(inv.rows[0].v), as_of: inv.rows[0].as_of, scope: STOCK_SCOPE, basis: `${STOCK_SCOPE}: ${STOCK_SCOPE_NOTE}` } : { value: null, note: 'No inventory snapshot yet (taken nightly).' },
     open_orders: { as_of: today, count: open.rows[0].n, untaxed: money(open.rows[0].v) },
     shipped_not_invoiced: { as_of: today, count: sni.rows[0].n, untaxed: money(sni.rows[0].v) },
     amounts: 'USD, before tax',
@@ -429,6 +439,7 @@ export async function inventory({ query: q, location_id, limit } = {}) {
   ]);
   const t = total.rows[0];
   return {
+    stock_scope: STOCK_SCOPE, stock_scope_note: STOCK_SCOPE_NOTE,
     ...(await meta()), snapshot_date: last,
     total_value: money(t.v),
     total_quantity: qty(t.q),

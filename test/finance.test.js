@@ -270,7 +270,7 @@ test('nightly: balances, inventory value, AR/AP aging', { skip }, async () => {
   const ar = (await db.query("SELECT * FROM valley.aging_snapshot WHERE side = 'out' AND party_id = 10")).rows[0];
   assert.equal(Number(ar.d90_plus), 600);
   const bal = (await db.query('SELECT count(DISTINCT as_of)::int AS n FROM valley.account_balance')).rows[0].n;
-  assert.equal(bal, 2, 'opening balance + today');
+  assert.equal(bal, 1, 'only today: Fulfil ignores a date on balance reads, so no dated "opening" read is made');
 });
 
 test('queries: overview, sales, AR/AP, purchasing, inventory, customers, ledger', { skip }, async () => {
@@ -752,6 +752,84 @@ test('nightly: open invoices are read again so a stale state is corrected; a big
   assert.equal((await statements({})).warnings, undefined);
 });
 
+test('balance sheet: prior years\' profit not closed in Fulfil is its own equity line, so the sheet balances', { skip }, async () => {
+  const { closeBalanceSheet } = await import('../src/finance/ledger.js');
+  // Valley, live: P&L 2022-2025 never closed = 347,987.89 + 856,257.21 + 3,009,747.00 + 831,117.61.
+  const unclosed = 347987.89 + 856257.21 + 3009747.00 + 831117.61;
+  const live = { cash: 250000, ar: 1200000, inventory: 5000000, asset: 800000, ap: 400000, liability: 300000, equity: 100000, current_year_earnings: 1404890.29 };
+  const c = closeBalanceSheet(live);
+  assert.equal(c.prior_year_earnings_unclosed, Math.round(unclosed * 100) / 100);
+  assert.equal(c.prior_year_earnings_unclosed, 5045109.71);
+  assert.equal(c.total_assets, c.total_liabilities + c.total_equity);
+  // Books closed: the profit sits in equity, the line is 0.
+  const closed = closeBalanceSheet({ ...live, equity: live.equity + 5045109.71 });
+  assert.equal(closed.prior_year_earnings_unclosed, 0);
+  assert.equal(closed.total_assets, closed.total_liabilities + closed.total_equity);
+
+  const { statements } = await import('../src/finance/analysis.js');
+  await db.query(`INSERT INTO valley.fiscalyear (id, name, start_date, end_date, state, company_id) VALUES
+    (99022, '2022', '2022-01-01', '2022-12-31', 'open', 1), (99023, '2023', '2023-01-01', '2023-12-31', 'open', 1),
+    (99024, '2024', '2024-01-01', '2024-12-31', 'open', 1), (99025, '2025', '2025-01-01', '2025-12-31', 'open', 1),
+    (99026, 'Sister 2025', '2025-01-01', '2025-12-31', 'open', 2)`);
+  try {
+    const st = await statements({});
+    const bs = st.balance_sheet;
+    assert.equal(bs.prior_year_earnings_unclosed, -300);
+    assert.equal(bs.balances, true);
+    assert.equal(bs.total_assets, bs.total_liabilities_and_equity);
+    assert.deepEqual(bs.unclosed_years, ['2022', '2023', '2024', '2025'], 'Valley\'s own years only');
+    assert.match(bs.unclosed_note, /fiscal years 2022 to 2025 haven't been closed in Fulfil.*accountant should close them/);
+    assert.ok(st.notes.includes(bs.unclosed_note));
+    assert.ok(!JSON.stringify(st).match(/doesn't balance|does not balance/), 'no imbalance warning when the line explains the gap');
+    // The books closed in Fulfil (here: the missing 300 posted): the line is 0 and the note goes.
+    await db.query("UPDATE valley.account_balance SET balance = balance + 300 WHERE account_id = 203 AND as_of = (SELECT max(as_of) FROM valley.account_balance)");
+    const ok = (await statements({})).balance_sheet;
+    assert.equal(ok.prior_year_earnings_unclosed, 0);
+    assert.equal(ok.unclosed_note, undefined);
+    assert.equal(ok.total_assets, ok.total_liabilities_and_equity);
+  } finally {
+    await db.query("UPDATE valley.account_balance SET balance = balance - 300 WHERE account_id = 203 AND as_of = (SELECT max(as_of) FROM valley.account_balance)").catch(() => {});
+    await db.query('DELETE FROM valley.fiscalyear WHERE id BETWEEN 99022 AND 99026');
+  }
+});
+
+test('month-end balances roll back from today\'s Fulfil balances with the synced journal items; before the history: no data', { skip }, async () => {
+  const { categoryBalances, monthEndSeries, historyStart } = await import('../src/finance/ledger.js');
+  assert.equal(historyStart(), ago(151));
+  // Checking: 1,000 today (Fulfil), from one entry 140 days ago.
+  assert.equal((await categoryBalances(ago(145))).by_category.cash || 0, 0);
+  assert.equal((await categoryBalances(ago(130))).by_category.cash, 1000);
+  assert.equal((await categoryBalances(today)).by_category.cash, 1000);
+  assert.equal((await categoryBalances(ago(160))).no_data, true);
+  // A dated balance read from Fulfil (like the old "opening" read, which was really today's balance) is not trusted.
+  await db.query(`INSERT INTO valley.account_balance (account_id, as_of, debit, credit, balance, synced_at) VALUES (203, $1, 1000, 0, 1000, now() - interval '1 day')`, [historyStart()]);
+  // An entry posted after today's read (not in Fulfil's balance yet) still counts.
+  await db.query(`INSERT INTO valley.move (id, number, date, state, company_id) VALUES (99300, 'M99300', $1, 'posted', 1)`, [ago(130)]);
+  await db.query('INSERT INTO valley.move_line (id, move_id, account_id, debit, credit) VALUES (99300, 99300, 203, 50, 0), (99301, 99300, 204, 0, 50)');
+  try {
+    const s2 = await monthEndSeries(['cash'], [{ month: 'a', end: ago(160) }, { month: 'b', end: ago(145) }, { month: 'c', end: ago(135) }, { month: 'd', end: ago(120) }, { month: 'e', end: today }]);
+    assert.deepEqual(s2.map((x) => x.cash), [null, 0, 1000, 1050, 1050]);
+    assert.equal(s2[0].no_data, true);
+    const A = new Client();
+    await A.login('boss');
+    const { cash: cashPage } = await import('../src/finance/analysis.js');
+    const cash = await cashPage({ from: ago(200), to: today }); // the pages clamp to the history; the tools may not
+    assert.equal(cash.period.opening, null, 'no cash balance before the synced history');
+    assert.match(cash.period.opening_note, /No balance before/);
+    assert.ok(cash.month_end.filter((m) => m.no_data).every((m) => m.cash === null) && cash.month_end.some((m) => m.no_data));
+    assert.equal(cash.cash_note, 'Bank activity not available from Fulfil, so balance may be stale.');
+    assert.equal((await A.req('GET', '/api/valley/cash')).data.cash_note, cash.cash_note);
+    const ov = (await A.req('GET', '/api/valley/overview')).data;
+    assert.equal(ov.headline.inventory.scope, 'All companies in Fulfil (not Valley-only)');
+    assert.equal(ov.cash_note, 'Bank activity not available from Fulfil, so balance may be stale.');
+    assert.equal((await A.req('GET', '/api/valley/inventory')).data.stock_scope, 'All companies in Fulfil (not Valley-only)');
+  } finally {
+    await db.query('DELETE FROM valley.move_line WHERE id IN (99300, 99301)');
+    await db.query('DELETE FROM valley.move WHERE id = 99300');
+    await db.query('DELETE FROM valley.account_balance WHERE as_of = $1', [historyStart()]);
+  }
+});
+
 test('periods: every page follows the selected range, and different ranges give different totals', { skip }, async () => {
   const A = new Client();
   await A.login('boss');
@@ -793,7 +871,10 @@ test('periods: every page follows the selected range, and different ranges give 
   assert.deepEqual(led.map((d) => d.balance_sheet.as_of), [today, ago(120)], 'the balance sheet is as of the period end');
   assert.deepEqual(led.map((d) => d.income_statement.total.revenue), [600, 0]);
   assert.equal(led[0].balance_sheet.current_year_earnings, 400, 'revenue 600 less COGS 200 this fiscal year');
-  assert.equal(led[0].balance_sheet.total_equity, led[0].balance_sheet.equity + 400);
+  const bs0 = led[0].balance_sheet;
+  assert.equal(bs0.prior_year_earnings_unclosed, -300, 'the fake\'s AP balance has no offsetting entry');
+  assert.equal(bs0.total_equity, bs0.equity + 400 - 300);
+  assert.equal(bs0.total_assets, bs0.total_liabilities_and_equity, 'the balance sheet balances');
 
   // Presets are worked out on the server.
   const mtd = await get('sales', 'period=mtd');
@@ -934,6 +1015,47 @@ test('cron endpoints need the secret and return no figures', { skip }, async () 
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.ok, true);
   assert.deepEqual(Object.keys(r.data).sort(), ['ok', 'run']);
+});
+
+test('models Fulfil won\'t serve: not available, not retried every run, checked once a day, not a failure', { skip }, async () => {
+  const { modelRefused } = sync;
+  const { FulfilError } = await import('../src/finance/fulfil.js');
+  assert.equal(modelRefused(new FulfilError(404, 'Fulfil said 404: Model account.journal not found', 'account.journal')), true);
+  assert.equal(modelRefused(new FulfilError(400, 'Fulfil said 400: search_read not allowed', 'account.payment')), true);
+  assert.equal(modelRefused(new FulfilError(403, 'Fulfil said 403', 'account.payment')), true);
+  assert.equal(modelRefused(new FulfilError(500, 'Fulfil said 500', 'account.payment')), false);
+  assert.equal(modelRefused(new FulfilError(429, 'Fulfil said 429', 'account.payment')), false);
+
+  // The fake has no account.payment or account.statement(.line) (like live, where account.journal is missing too).
+  const st = new Map((await db.query("SELECT model, phase, last_error FROM valley.sync_state")).rows.map((x) => [x.model, x]));
+  for (const m of ['payment', 'statement', 'statement_line']) {
+    assert.equal(st.get(m).phase, 'unavailable', m);
+    assert.match(st.get(m).last_error, /^Not available from Fulfil/);
+  }
+  const before = fake.state.requests.length;
+  const r = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const asked = fake.state.requests.slice(before).map((x) => x.model);
+  assert.ok(!asked.some((m) => ['account.payment', 'account.statement', 'account.statement.line'].includes(m)), 'not retried on a normal run');
+  await sync.requestHistoryReload();
+  assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'statement'")).rows[0].phase, 'unavailable', 'a history reload leaves them alone');
+  assert.equal((await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 })).ok, true);
+  const ds = await queries.dataStatus();
+  const j = ds.models.find((m) => m.model === 'statement');
+  assert.equal(j.has_error, false);
+  assert.equal(j.available, false);
+
+  // Nightly: one call each; a model that becomes readable goes back to a normal sync.
+  const b2 = fake.state.requests.length;
+  fake.define('account.statement', ['name', 'journal', 'date', 'start_balance', 'end_balance', 'state']);
+  const n = await sync.runNightly({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(n.ok, true, JSON.stringify(n));
+  const calls = fake.state.requests.slice(b2).filter((x) => x.model === 'account.payment').length;
+  assert.equal(calls, 1, 'checked once');
+  assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'payment'")).rows[0].phase, 'unavailable');
+  assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'statement'")).rows[0].phase, 'backfill');
+  assert.equal((await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 })).ok, true);
+  assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'statement'")).rows[0].phase, 'incremental');
 });
 
 test('nothing printed contains record contents', { skip }, async () => {

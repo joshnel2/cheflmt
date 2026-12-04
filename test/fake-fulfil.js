@@ -100,7 +100,10 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
     const m = req.url.match(/^\/api\/v2\/model\/([^/]+)\/(search_read|search_count)$/);
     if (!m || req.method !== 'PUT') return send(404, { message: 'Not found' });
     const model = decodeURIComponent(m[1]);
-    if (!fields.has(model)) return send(404, { message: `Model ${model} not found` });
+    if (!fields.has(model)) {
+      state.requests.push({ model, op: m[2], missing: true });
+      return send(404, { message: `Model ${model} not found` });
+    }
     let body = '';
     for await (const c of req) body += c;
     const b = JSON.parse(body || '{}');
