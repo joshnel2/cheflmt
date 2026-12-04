@@ -87,9 +87,10 @@ function showTip(evt, title, rows) {
 function hideTip() { if (tip) tip.classList.add('hidden'); }
 
 // Figure frame: title, optional legend, a Chart/Table toggle, then the plot (re-drawn on resize).
-function frame(el, { title, note, series = [], table, draw }) {
+// badge: a short caveat shown beside the title (e.g. "Estimate - account mapping not confirmed").
+function frame(el, { title, note, badge, series = [], table, draw }) {
   el.classList.add('figure');
-  el.innerHTML = `<div class="fig-head"><h3>${esc(title)}</h3>
+  el.innerHTML = `<div class="fig-head"><h3>${esc(title)}</h3>${badge ? `<span class="est">${esc(badge)}</span>` : ''}
       <button type="button" class="btn ghost small fig-toggle" aria-pressed="false">Table</button></div>
     ${series.length > 1 ? `<div class="legend">${series.map((s) => `<span class="legend-item"><span class="swatch s${s.slot}"></span>${esc(s.name)}</span>`).join('')}</div>` : ''}
     <div class="plot"></div><div class="fig-table hidden"></div>
@@ -153,10 +154,10 @@ const M = { top: 14, right: 16, bottom: 28, left: 58 };
 
 // ---------------------------------------------------------------- grouped columns (time on x, 1–3 series)
 // series: [{ name, values: [], slot: 1..3 }]
-export function columns(el, { title, note, categories, series, format = (v) => fmtMoney(v, { compact: true }), tipFormat = (v) => fmtMoney(v), height = 240 }) {
+export function columns(el, { title, note, badge, categories, series, format = (v) => fmtMoney(v, { compact: true }), tipFormat = (v) => fmtMoney(v), height = 240 }) {
   const table = dataTable(['Period', ...series.map((s) => s.name)], categories.map((c, i) => [fmtPeriod(c), ...series.map((s) => tipFormat(s.values[i]))]));
   const plot = frame(el, {
-    title, note, series, table,
+    title, note, badge, series, table,
     draw: (w) => {
       if (!categories.length) return '<p class="muted small">No data in this period.</p>';
       const all = series.flatMap((s) => s.values.map(Number).filter(Number.isFinite));
@@ -190,11 +191,11 @@ export function columns(el, { title, note, categories, series, format = (v) => f
 }
 
 // ---------------------------------------------------------------- lines (time on x, 1–3 series), crosshair tooltip
-export function lines(el, { title, note, categories, series, format = (v) => fmtMoney(v, { compact: true }), tipFormat = (v) => fmtMoney(v), height = 240, zero = true }) {
+export function lines(el, { title, note, badge, categories, series, format = (v) => fmtMoney(v, { compact: true }), tipFormat = (v) => fmtMoney(v), height = 240, zero = true }) {
   const table = dataTable(['Period', ...series.map((s) => s.name)], categories.map((c, i) => [fmtPeriod(c), ...series.map((s) => tipFormat(s.values[i]))]));
   let geom = null;
   const plot = frame(el, {
-    title, note, series, table,
+    title, note, badge, series, table,
     draw: (w) => {
       if (!categories.length) return '<p class="muted small">No data in this period.</p>';
       const all = series.flatMap((s) => s.values.filter((v) => v !== null && v !== undefined).map(Number));
@@ -269,10 +270,10 @@ export function lines(el, { title, note, categories, series, format = (v) => fmt
 
 // ---------------------------------------------------------------- horizontal bars (ranking or buckets, one series)
 // rows: [{ label, value, sub? }]
-export function hbars(el, { title, note, rows, format = (v) => fmtMoney(v), slot = 1 }) {
+export function hbars(el, { title, note, badge, rows, format = (v) => fmtMoney(v), slot = 1 }) {
   const table = dataTable(['', 'Amount'], rows.map((r) => [r.label, format(r.value)]));
   const plot = frame(el, {
-    title, note, table,
+    title, note, badge, table,
     draw: (w) => {
       if (!rows.length) return '<p class="muted small">Nothing to show.</p>';
       const max = Math.max(...rows.map((r) => Math.abs(Number(r.value) || 0)), 1);
@@ -305,10 +306,10 @@ export function hbars(el, { title, note, rows, format = (v) => fmtMoney(v), slot
 }
 
 // ---------------------------------------------------------------- stat tiles
-// tiles: [{ label, value, sub?, tone?: 'warn'|'bad'|'good' }]
+// tiles: [{ label, value, sub?, tone?: 'warn'|'bad'|'good', badge? }]
 export function tiles(list) {
   return `<div class="tiles">${list.map((t) => `<div class="stat tile${t.tone ? ` ${t.tone}` : ''}">
-    <div class="label">${esc(t.label)}</div><div class="value">${esc(t.value)}</div>${t.sub ? `<div class="sub" title="${esc(t.sub)}">${esc(t.sub)}</div>` : ''}</div>`).join('')}</div>`;
+    <div class="label">${esc(t.label)}</div><div class="value">${esc(t.value)}</div>${t.sub ? `<div class="sub" title="${esc(t.sub)}">${esc(t.sub)}</div>` : ''}${t.badge ? `<span class="est">${esc(t.badge)}</span>` : ''}</div>`).join('')}</div>`;
 }
 
 // Change vs a prior value, as text ("▲ 12% vs Jun").

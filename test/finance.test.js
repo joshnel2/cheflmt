@@ -447,6 +447,20 @@ test('Valley pages and My dashboard: finance people only, agents use MCP', { ski
   await A.req('PUT', `/api/admin/valley/accounts/${owner.id}`, { body: { category: 'auto' } });
   assert.equal((await A.req('GET', '/api/admin/valley/accounts')).data.accounts.find((x) => x.code === '3000').guessed, true);
 
+  // Guessed categories label the ledger-based figures as estimates, on pages, My and MCP, until confirmed.
+  const LABEL = 'Estimate - account mapping not confirmed';
+  let am = (await A.req('GET', '/api/valley/cash')).data.account_mapping;
+  assert.equal(am.estimate, true);
+  assert.equal(am.label, LABEL);
+  assert.ok(am.guessed_accounts > 0 && am.guessed_categories.includes('cash'));
+  assert.equal((await S.req('GET', '/api/my')).data.valley.account_mapping.label, LABEL);
+  const all = (await A.req('GET', '/api/admin/valley/accounts')).data.accounts.filter((x) => x.guessed);
+  for (const x of all) await A.req('PUT', `/api/admin/valley/accounts/${x.id}`, { body: { category: x.category } });
+  am = (await A.req('GET', '/api/valley/ledger')).data.account_mapping;
+  assert.deepEqual(am, { confirmed: true, estimate: false, guessed_accounts: 0 });
+  for (const x of all) await A.req('PUT', `/api/admin/valley/accounts/${x.id}`, { body: { category: 'auto' } });
+  assert.equal((await A.req('GET', '/api/valley/overview')).data.account_mapping.estimate, true);
+
   // The new MCP tools answer for a finance account.
   const tok = (await V.req('POST', '/api/mcp-tokens', { body: { name: 'Valley Agent 2' } })).data.token;
   for (const name of ['valley_margin', 'valley_cash_forecast', 'valley_budget', 'valley_statements', 'valley_needs_attention']) {

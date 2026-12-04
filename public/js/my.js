@@ -39,6 +39,9 @@ async function load() {
   const g = d.glance;
   const v = d.valley;
   const h = v?.headline;
+  // Ledger-based Valley figures (cash, margin, net income) are labelled while account categories are still guessed.
+  const est = v?.account_mapping?.estimate ? v.account_mapping.label : null;
+  const estChip = est ? `<span class="est">${esc(est)}</span>` : '';
   const head = [
     { label: 'Next meeting', value: g.next_meeting ? g.next_meeting.title : 'None scheduled', sub: g.next_meeting ? fmtWhen(g.next_meeting.starts_at) : `${g.events_today} events today` },
     { label: 'Priority unread', value: String(g.priority_unread), tone: g.priority_unread ? 'warn' : '' },
@@ -48,7 +51,7 @@ async function load() {
   if (h) {
     head.push(
       { label: `Valley revenue (${fmtPeriod(h.month)})`, value: money(h.invoiced_revenue), sub: delta(h.invoiced_revenue, h.invoiced_revenue_prior, prevMonthName(h.month)) },
-      { label: 'Valley cash today', value: h.cash_accounts_found ? money(h.cash_today) : '—', sub: h.cash_accounts_found ? '' : 'no cash accounts identified yet', tone: h.cash_today < 0 ? 'bad' : '' },
+      { label: 'Valley cash today', value: h.cash_accounts_found ? money(h.cash_today) : '—', sub: h.cash_accounts_found ? '' : 'no cash accounts identified yet', tone: h.cash_today < 0 ? 'bad' : '', badge: est },
       { label: 'Valley receivables', value: money(h.receivables), sub: `${money(h.receivables_over_60)} over 60 days${h.dso_days !== null ? ` · DSO ${h.dso_days}` : ''}`, tone: h.receivables_over_60 > 0 ? 'warn' : '' },
       { label: 'Valley bills due (7 days)', value: money(h.payables_due_7), sub: `${money(h.payables)} open` },
     );
@@ -65,14 +68,14 @@ async function load() {
       <section class="panel"><h2>Needs ${esc(d.user.name.split(' ')[0])}</h2><p class="muted small">Valley items that need a decision or a nudge.</p>${exceptionList(v.exceptions)}</section>
       <section class="panel"><div id="c-cash"></div><p class="small"><a href="/valley#cash">Full forecast and assumptions →</a></p></section>
       <section class="panel"><div id="c-months"></div></section>
-      <section class="panel"><h2>Valley, last 5 months</h2>${table(v.months, [
+      <section class="panel"><h2>Valley, last 5 months</h2>${est ? `<p class="small">${estChip} applies to GM % and net income (from the ledger).</p>` : ''}${table(v.months, [
         { key: 'month', label: 'Month', fmt: fmtPeriod }, { key: 'orders_booked', label: 'Booked', num: true, fmt: money }, { key: 'invoiced_revenue', label: 'Invoiced', num: true, fmt: money },
         { key: 'gross_margin_pct', label: 'GM %', num: true, fmt: fmtPct }, { key: 'net_income', label: 'Net income', num: true, fmt: money }], 'No activity yet.')}
         <p class="small"><a href="/valley">All Valley pages →</a></p></section>
     </div>` : ''}`;
   if (v) {
     const w = v.cash_outlook.weeks;
-    lines($('#c-cash'), { title: 'Cash outlook, next 13 weeks', categories: w.map((x) => x.week_start), series: [{ name: 'Closing cash', slot: 1, values: w.map((x) => x.closing) }],
+    lines($('#c-cash'), { title: 'Cash outlook, next 13 weeks', badge: est, categories: w.map((x) => x.week_start), series: [{ name: 'Closing cash', slot: 1, values: w.map((x) => x.closing) }],
       note: v.cash_outlook.lowest_week ? `Lowest: ${money(v.cash_outlook.lowest_week.closing)} in the week of ${fmtPeriod(v.cash_outlook.lowest_week.week_start)}.` : '' });
     columns($('#c-months'), { title: 'Valley sales by month', categories: v.months.map((m) => m.month), series: [
       { name: 'Orders booked', slot: 1, values: v.months.map((m) => m.orders_booked) }, { name: 'Invoiced revenue', slot: 2, values: v.months.map((m) => m.invoiced_revenue) }] });

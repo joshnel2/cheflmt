@@ -309,7 +309,7 @@ W.metrics = ({ series }) => {
     const d = prev && prev.value ? ((last.value - prev.value) / Math.abs(prev.value)) * 100 : null;
     return `<div class="metric"><div class="name">${esc(s.name)}</div><div class="big">${esc(fmtVal(last.value, s.unit))}</div>
       ${d != null ? `<div class="delta ${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d).toFixed(1)}% vs prior</div>` : ''}
-      ${sparkline(s.points)}<div class="muted small">${esc(s.group || s.source || '')}</div></div>`;
+      ${sparkline(s.points)}<div class="muted small">${esc(s.group || s.source || '')}</div>${s.estimate ? `<span class="est">${esc(s.estimate)}</span>` : ''}</div>`;
   }).join('')}</div>`;
 };
 

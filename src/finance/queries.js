@@ -5,7 +5,7 @@ import { HttpError } from '../http.js';
 import { query, migrate, financeConfigured } from './db.js';
 import { open } from './secure.js';
 import { backfillFrom, todayET } from './sync.js';
-import { accountCategories } from './ledger.js';
+import { accountCategories, mappingStatus } from './ledger.js';
 
 const COMPANY = 'Valley Food Storage';
 export const BOOKED_SALE = ['confirmed', 'processing', 'done'];
@@ -47,6 +47,7 @@ export async function meta() {
     source: 'Fulfil (system of record for Valley)',
     data_synced_at: row.synced_at || null,
     history_from: backfillFrom(),
+    account_mapping: await mappingStatus(),
     ...(row.backfill_done ? {} : { note: 'The first sync from Fulfil is still running, so these figures are incomplete.' }),
   };
 }

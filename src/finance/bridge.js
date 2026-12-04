@@ -43,16 +43,18 @@ export async function valleySeries(user) {
   return (await safely('series', async () => {
     const s = await summary(user);
     const group = 'Valley Food Storage';
-    const series = (name, unit, pick) => ({ name, unit, group, source: SOURCE, points: s.months.filter((m) => pick(m) !== null && pick(m) !== undefined).map((m) => ({ at: monthAt(m.month), value: Number(pick(m)) })) });
+    // Ledger-based figures carry the estimate label while account categories are still guessed.
+    const est = s.account_mapping && s.account_mapping.estimate ? { estimate: s.account_mapping.label } : {};
+    const series = (name, unit, pick, extra = {}) => ({ name, unit, group, source: SOURCE, ...extra, points: s.months.filter((m) => pick(m) !== null && pick(m) !== undefined).map((m) => ({ at: monthAt(m.month), value: Number(pick(m)) })) });
     const today = new Date().toISOString();
-    const point = (name, unit, v) => (v === null || v === undefined ? null : { name, unit, group, source: SOURCE, points: [{ at: today, value: Number(v) }] });
+    const point = (name, unit, v, extra = {}) => (v === null || v === undefined ? null : { name, unit, group, source: SOURCE, ...extra, points: [{ at: today, value: Number(v) }] });
     const h = s.headline || {};
     return [
       series('Valley invoiced revenue', '$', (m) => m.invoiced_revenue),
       series('Valley orders booked', '$', (m) => m.orders_booked),
-      series('Valley gross margin', '%', (m) => m.gross_margin_pct),
-      series('Valley net income', '$', (m) => m.net_income),
-      point('Valley cash today', '$', h.cash_today),
+      series('Valley gross margin', '%', (m) => m.gross_margin_pct, est),
+      series('Valley net income', '$', (m) => m.net_income, est),
+      point('Valley cash today', '$', h.cash_today, est),
       point('Valley receivables', '$', h.receivables),
       point('Valley payables', '$', h.payables),
       point('Valley inventory value', '$', h.inventory),
@@ -90,6 +92,6 @@ export async function valleyForTools(user) {
   if (!allowed(user)) return null;
   return safely('tools', async () => {
     const s = await summary(user);
-    return { data_synced_at: s.data_synced_at, headline: s.headline, months: s.months, cash_outlook: s.cash_outlook, exceptions: s.exceptions, note: s.note || null };
+    return { data_synced_at: s.data_synced_at, account_mapping: s.account_mapping, headline: s.headline, months: s.months, cash_outlook: s.cash_outlook, exceptions: s.exceptions, note: s.note || null };
   });
 }

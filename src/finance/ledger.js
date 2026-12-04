@@ -36,6 +36,34 @@ export async function accountCategories() {
   return out;
 }
 
+// Whether the figures built on account categories (cash, balance sheet, ledger, income statement, cash forecast,
+// month-end receivables/payables) rest on guesses. Counts guessed accounts that actually carry activity or a balance.
+export const ESTIMATE_LABEL = 'Estimate - account mapping not confirmed';
+let statusCache = null;
+export async function mappingStatus() {
+  if (statusCache && statusCache.until > Date.now()) return statusCache.value;
+  const cats = await accountCategories();
+  const guessed = [...cats.values()].filter((a) => a.guessed && a.category !== 'ignore');
+  let used = [];
+  if (guessed.length) {
+    const r = await query(`SELECT a AS id FROM unnest($1::bigint[]) a
+      WHERE EXISTS (SELECT 1 FROM valley.move_line ml WHERE ml.account_id = a)
+         OR EXISTS (SELECT 1 FROM valley.account_balance b WHERE b.account_id = a AND coalesce(b.balance, 0) <> 0)`, [guessed.map((a) => a.id)]);
+    const ids = new Set(r.rows.map((x) => Number(x.id)));
+    used = guessed.filter((a) => ids.has(Number(a.id)));
+  }
+  const value = used.length
+    ? {
+      confirmed: false, estimate: true, label: ESTIMATE_LABEL, guessed_accounts: used.length,
+      guessed_categories: [...new Set(used.map((a) => a.category))].sort(),
+      applies_to: 'Cash, balance sheet, ledger and income statement (margin, net income), cash forecast and month-end receivables/payables figures. Invoice-based figures (sales, open invoices, aging) do not depend on the mapping.',
+      note: `${used.length} account${used.length === 1 ? ' is' : 's are'} categorized by a guess from type, name or number. An admin can confirm them in Admin → Valley accounts.`,
+    }
+    : { confirmed: true, estimate: false, guessed_accounts: 0 };
+  statusCache = { until: Date.now() + 30e3, value };
+  return value;
+}
+
 export async function accountList() {
   const cats = await accountCategories();
   return [...cats.values()].sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
@@ -139,6 +167,7 @@ export async function accountNet(from, to) {
 }
 
 export async function setCategory(accountId, category, by) {
+  statusCache = null;
   if (category === null || category === '' || category === 'auto') {
     await query('DELETE FROM valley.gl_account_map WHERE account_id = $1', [accountId]);
     return;

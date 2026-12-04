@@ -50,6 +50,20 @@ const moneyC = (v) => fmtMoney(v, { cents: true });
 const panel = (inner, cls = '') => `<section class="panel ${cls}">${inner}</section>`;
 const fig = (id, cls = '') => `<section class="panel ${cls}"><div id="${id}"></div></section>`;
 const h2 = (t, sub) => `<h2>${esc(t)}</h2>${sub ? `<p class="muted small">${esc(sub)}</p>` : ''}`;
+// Figures built on account categories carry "Estimate - account mapping not confirmed" while any account in use is
+// still categorized by a guess (account_mapping in every payload). Set per load; used as chart and tile badges.
+let est = null;
+const EST_WHAT = {
+  overview: 'Cash today, gross margin and the month-end balances depend on how Fulfil accounts are categorized.',
+  receivables: 'Month-end receivables come from the ledger and depend on how accounts are categorized. Open invoices and aging come straight from Fulfil invoices.',
+  payables: 'Month-end payables come from the ledger and depend on how accounts are categorized. Open bills and aging come straight from Fulfil invoices.',
+  margin: 'Ledger revenue and COGS depend on how accounts are categorized.',
+  cash: 'Cash today, the cash forecast and cash history depend on which accounts are treated as cash.',
+  inventory: 'The ledger inventory chart depends on how accounts are categorized; stock figures come from Fulfil stock counts.',
+  budget: 'Actuals by category depend on how accounts are categorized.',
+  ledger: 'The income statement, balance sheet and reconciliation depend on how accounts are categorized.',
+};
+const estBanner = (d, s) => (est && EST_WHAT[s] ? `<div class="notice"><span class="est">${esc(est)}</span> ${esc(EST_WHAT[s])} ${esc(d.account_mapping.note || '')}</div>` : '');
 // Month to date is compared with the whole prior month, and the label says so.
 const prevMonthName = (m) => { const d = new Date(`${m}-15T00:00:00`); d.setMonth(d.getMonth() - 1); return `all of ${d.toLocaleString('en-US', { month: 'short' })}`; };
 
@@ -65,7 +79,7 @@ const VIEWS = {
       ${tiles([
         { label: `Invoiced revenue (${fmtPeriod(h.month)})`, value: money(h.this_period.invoiced_revenue), sub: delta(h.this_period.invoiced_revenue, h.prior_month.invoiced_revenue, prevMonthName(h.month)) },
         { label: 'Orders booked (month to date)', value: money(h.this_period.orders_booked), sub: delta(h.this_period.orders_booked, h.prior_month.orders_booked, prevMonthName(h.month)) },
-        { label: 'Cash today', value: d.cash_accounts_found ? money(d.cash_today) : '—', sub: d.cash_accounts_found ? `${d.cash_accounts_found} bank/cash account${d.cash_accounts_found > 1 ? 's' : ''}` : 'No cash accounts identified yet', tone: d.cash_today < 0 ? 'bad' : '' },
+        { label: 'Cash today', value: d.cash_accounts_found ? money(d.cash_today) : '—', sub: d.cash_accounts_found ? `${d.cash_accounts_found} bank/cash account${d.cash_accounts_found > 1 ? 's' : ''}` : 'No cash accounts identified yet', tone: d.cash_today < 0 ? 'bad' : '', badge: est },
         { label: 'Receivables', value: money(h.receivables.open_total), sub: `${money(h.receivables.over_60_days_past_due)} over 60 days past due`, tone: h.receivables.over_60_days_past_due > 0 ? 'warn' : '' },
         { label: 'Payables', value: money(h.payables.open_total), sub: `${money(h.payables.due_within_7_days_or_overdue)} due in 7 days or overdue` },
         { label: 'Inventory at cost', value: h.inventory.value === null ? '—' : money(h.inventory.value), sub: h.inventory.as_of ? `as of ${h.inventory.as_of}` : 'first snapshot tonight' },
@@ -79,9 +93,9 @@ const VIEWS = {
     columns($('#c-sales'), { title: 'Sales by month', categories: cats, series: [
       { name: 'Orders booked', slot: 1, values: col(cats, ms, (r) => r.orders_booked) },
       { name: 'Invoiced revenue', slot: 2, values: col(cats, ms, (r) => r.invoiced_revenue) }], note: 'Before tax; credit notes subtracted.' });
-    lines($('#c-gm'), { title: 'Gross margin (ledger)', categories: cats, series: [{ name: 'Gross margin', slot: 1, values: col(cats, is, (r) => r.gross_margin_pct) }],
+    lines($('#c-gm'), { title: 'Gross margin (ledger)', badge: est, categories: cats, series: [{ name: 'Gross margin', slot: 1, values: col(cats, is, (r) => r.gross_margin_pct) }],
       format: (v) => `${v}%`, tipFormat: fmtPct, note: d.mapping_guessed ? 'Some accounts are categorized by a guess; an admin can confirm them in Admin → Valley accounts.' : 'Revenue net of returns and discounts, less COGS accounts.' });
-    lines($('#c-bal'), { title: 'Month-end balances', categories: cats, series: [
+    lines($('#c-bal'), { title: 'Month-end balances', badge: est, categories: cats, series: [
       { name: 'Cash', slot: 1, values: col(cats, bal, (r) => r.cash) },
       { name: 'Receivables', slot: 2, values: col(cats, bal, (r) => r.ar) },
       { name: 'Payables', slot: 3, values: col(cats, bal, (r) => r.ap) }] });
@@ -117,7 +131,7 @@ const VIEWS = {
     hbars($('#c-aging'), { title: 'Aging', rows: [
       { label: 'Current', value: a.current }, { label: '1–30 days', value: a.d1_30 }, { label: '31–60 days', value: a.d31_60 },
       { label: '61–90 days', value: a.d61_90 }, { label: 'Over 90 days', value: a.d90_plus }] });
-    lines($('#c-ar'), { title: 'Receivables at month end', categories: cats, series: [{ name: 'Receivables', slot: 1, values: col(cats, me_, (r) => r.ar) }] });
+    lines($('#c-ar'), { title: 'Receivables at month end (ledger)', badge: est, categories: cats, series: [{ name: 'Receivables', slot: 1, values: col(cats, me_, (r) => r.ar) }] });
   },
 
   sales(d) {
@@ -155,15 +169,16 @@ const VIEWS = {
     const bm = byKey(d.by_month, 'month');
     const t = d.basis === 'ledger' ? d.totals.ledger : d.totals.estimate;
     const pick = (r) => (d.basis === 'ledger' ? r.ledger : r.estimate);
+    const mb = d.basis === 'ledger' ? est : null;
     const prodCols = [{ key: (r) => r.sku || '—', label: 'SKU' }, { key: 'product', label: 'Product' }, { key: 'revenue', label: 'Revenue', num: true, fmt: money },
       { key: 'est_cogs', label: 'Est. COGS', num: true, fmt: money }, { key: 'gm_pct', label: 'GM %', num: true, fmt: (v, r) => `${fmtPct(v)}${r.cost_missing ? ' *' : ''}` }];
     $('#view').innerHTML = `
       ${d.basis === 'estimate' ? '<div class="notice">No COGS postings found in the ledger, so margin is estimated from the cost Fulfil recorded on shipments (product cost when none). Map the COGS accounts in Admin → Valley accounts if they exist.</div>' : ''}
       ${tiles([
-        { label: 'Revenue', value: money(t.revenue), sub: d.basis === 'ledger' ? 'ledger, net of returns and discounts' : 'invoiced' },
-        { label: 'COGS', value: money(t.cogs), sub: d.basis === 'ledger' ? 'COGS accounts' : 'estimated' },
-        { label: 'Gross profit', value: money(t.gross_profit) },
-        { label: 'Gross margin', value: fmtPct(t.gm_pct), tone: t.gm_pct !== null && t.gm_pct < 20 ? 'warn' : '' },
+        { label: 'Revenue', value: money(t.revenue), sub: d.basis === 'ledger' ? 'ledger, net of returns and discounts' : 'invoiced', badge: mb },
+        { label: 'COGS', value: money(t.cogs), sub: d.basis === 'ledger' ? 'COGS accounts' : 'estimated', badge: mb },
+        { label: 'Gross profit', value: money(t.gross_profit), badge: mb },
+        { label: 'Gross margin', value: fmtPct(t.gm_pct), tone: t.gm_pct !== null && t.gm_pct < 20 ? 'warn' : '', badge: mb },
       ])}
       <div class="vgrid">${fig('c-rc')}${fig('c-gm')}
         ${panel(`${h2('Top products by revenue', 'Estimated per product: invoiced revenue less quantity × shipment cost.')}${table(d.top_products, prodCols)}<p class="muted small">* no cost recorded for this product</p>`, 'wide')}
@@ -171,12 +186,12 @@ const VIEWS = {
         ${panel(`${h2('Customers')}${table(d.top_customers, [{ key: 'customer', label: 'Customer' }, { key: 'revenue', label: 'Revenue', num: true, fmt: money }, { key: 'gm_pct', label: 'Est. GM %', num: true, fmt: fmtPct }])}`)}
       </div>
       <p class="muted small">${esc(d.definitions)}</p>`;
-    columns($('#c-rc'), { title: `Revenue and COGS (${d.basis})`, categories: cats, series: [
+    columns($('#c-rc'), { title: `Revenue and COGS (${d.basis})`, badge: mb, categories: cats, series: [
       { name: 'Revenue', slot: 1, values: col(cats, bm, (r) => pick(r)?.revenue ?? null) },
       { name: 'COGS', slot: 2, values: col(cats, bm, (r) => pick(r)?.cogs ?? null) }] });
     const gmSeries = [{ name: 'Estimate', slot: 2, values: col(cats, bm, (r) => r.estimate?.gm_pct ?? null) }];
     if (d.totals.ledger) gmSeries.unshift({ name: 'Ledger', slot: 1, values: col(cats, bm, (r) => r.ledger?.gm_pct ?? null) });
-    lines($('#c-gm'), { title: 'Gross margin %', categories: cats, series: gmSeries, format: (v) => `${v}%`, tipFormat: fmtPct });
+    lines($('#c-gm'), { title: 'Gross margin %', badge: d.totals.ledger ? est : null, categories: cats, series: gmSeries, format: (v) => `${v}%`, tipFormat: fmtPct });
   },
 
   payables(d) {
@@ -201,7 +216,7 @@ const VIEWS = {
     columns($('#c-sched'), { title: 'Bills coming due by week', categories: s.weeks.map((w) => w.week_start), series: [{ name: 'Due', slot: 1, values: s.weeks.map((w) => w.due) }],
       note: `${money(s.overdue)} already overdue · ${money(s.after_8_weeks)} due after 8 weeks.` });
     hbars($('#c-aging'), { title: 'Aging', rows: [{ label: 'Current', value: a.current }, { label: '1–30 days', value: a.d1_30 }, { label: '31–60 days', value: a.d31_60 }, { label: '61–90 days', value: a.d61_90 }, { label: 'Over 90 days', value: a.d90_plus }] });
-    lines($('#c-ap'), { title: 'Payables at month end', categories: cats, series: [{ name: 'Payables', slot: 1, values: col(cats, me_, (r) => r.ap) }] });
+    lines($('#c-ap'), { title: 'Payables at month end (ledger)', badge: est, categories: cats, series: [{ name: 'Payables', slot: 1, values: col(cats, me_, (r) => r.ap) }] });
   },
 
   cash(d) {
@@ -211,27 +226,27 @@ const VIEWS = {
     $('#view').innerHTML = `
       ${d.accounts_note ? `<div class="notice">${esc(d.accounts_note)}</div>` : ''}
       ${tiles([
-        { label: 'Cash today', value: money(d.cash_today), sub: `${d.accounts.length} account${d.accounts.length === 1 ? '' : 's'}`, tone: d.cash_today < 0 ? 'bad' : '' },
-        { label: 'Lowest week ahead', value: money(f.lowest_week?.closing), sub: f.lowest_week ? `week of ${fmtPeriod(f.lowest_week.week_start)}` : '', tone: f.lowest_week?.closing < 0 ? 'bad' : '' },
-        { label: 'Weeks below zero', value: String(f.weeks_below_zero), sub: 'of the next 13', tone: f.weeks_below_zero ? 'bad' : 'good' },
-        { label: 'Cash in 13 weeks', value: money(f.weeks.at(-1)?.closing) },
+        { label: 'Cash today', value: money(d.cash_today), sub: `${d.accounts.length} account${d.accounts.length === 1 ? '' : 's'}`, tone: d.cash_today < 0 ? 'bad' : '', badge: est },
+        { label: 'Lowest week ahead', value: money(f.lowest_week?.closing), sub: f.lowest_week ? `week of ${fmtPeriod(f.lowest_week.week_start)}` : '', tone: f.lowest_week?.closing < 0 ? 'bad' : '', badge: est },
+        { label: 'Weeks below zero', value: String(f.weeks_below_zero), sub: 'of the next 13', tone: f.weeks_below_zero ? 'bad' : 'good', badge: est },
+        { label: 'Cash in 13 weeks', value: money(f.weeks.at(-1)?.closing), badge: est },
       ])}
       <div class="vgrid">${fig('c-fc', 'wide')}${fig('c-flow', 'wide')}
         ${panel(`${h2('Forecast assumptions')}<ul class="perm-list small">${f.assumptions.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`)}
-        ${panel(`${h2('Cash accounts')}${table(d.accounts, [{ key: 'code', label: 'Code' }, { key: 'account', label: 'Account', fmt: (v, r) => `${v}${r.guessed ? ' (guessed)' : ''}` }, { key: 'balance', label: 'Balance', num: true, fmt: moneyC }], 'No cash accounts identified. An admin can mark them in Admin → Valley accounts.')}`)}
+        ${panel(`${h2('Cash accounts')}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(d.accounts, [{ key: 'code', label: 'Code' }, { key: 'account', label: 'Account', fmt: (v, r) => `${v}${r.guessed ? ' (guessed)' : ''}` }, { key: 'balance', label: 'Balance', num: true, fmt: moneyC }], 'No cash accounts identified. An admin can mark them in Admin → Valley accounts.')}`)}
         ${fig('c-hist')}${fig('c-me')}
-        ${panel(`${h2('Forecast by week')}${table(f.weeks, [{ key: 'week_start', label: 'Week of' }, { key: 'opening', label: 'Opening', num: true, fmt: money },
+        ${panel(`${h2('Forecast by week')}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(f.weeks, [{ key: 'week_start', label: 'Week of' }, { key: 'opening', label: 'Opening', num: true, fmt: money },
           { key: 'inflow_receivables', label: 'Receivables', num: true, fmt: money }, { key: 'inflow_open_orders', label: 'Open orders', num: true, fmt: money },
           { key: 'outflow_payables', label: 'Bills', num: true, fmt: money }, { key: 'outflow_purchase_orders', label: 'Open POs', num: true, fmt: money },
           { key: 'outflow_other', label: 'Other', num: true, fmt: money }, { key: 'closing', label: 'Closing', num: true, fmt: money }])}`, 'wide')}
       </div>`;
-    lines($('#c-fc'), { title: '13-week cash forecast (closing balance)', categories: f.weeks.map((w) => w.week_start), series: [{ name: 'Closing cash', slot: 1, values: f.weeks.map((w) => w.closing) }],
+    lines($('#c-fc'), { title: '13-week cash forecast (closing balance)', badge: est, categories: f.weeks.map((w) => w.week_start), series: [{ name: 'Closing cash', slot: 1, values: f.weeks.map((w) => w.closing) }],
       note: `Starts from ${money(f.starting_cash)} today. Other weekly spending: ${money(f.other_weekly)} (suggested ${money(f.other_weekly_suggested)}); change it in the filter row.` });
     columns($('#c-flow'), { title: 'Forecast cash in and out by week', categories: f.weeks.map((w) => w.week_start), series: [
       { name: 'Cash in', slot: 1, values: f.weeks.map((w) => w.inflow_total) }, { name: 'Cash out', slot: 2, values: f.weeks.map((w) => w.outflow_total) }] });
-    columns($('#c-hist'), { title: 'Actual cash in and out, last 13 weeks', categories: d.weekly_movement.map((w) => w.week_start), series: [
+    columns($('#c-hist'), { title: 'Actual cash in and out, last 13 weeks', badge: est, categories: d.weekly_movement.map((w) => w.week_start), series: [
       { name: 'Cash in', slot: 1, values: d.weekly_movement.map((w) => w.cash_in) }, { name: 'Cash out', slot: 2, values: d.weekly_movement.map((w) => w.cash_out) }] });
-    lines($('#c-me'), { title: 'Cash at month end', categories: cats, series: [{ name: 'Cash', slot: 1, values: col(cats, me_, (r) => r.cash) }] });
+    lines($('#c-me'), { title: 'Cash at month end', badge: est, categories: cats, series: [{ name: 'Cash', slot: 1, values: col(cats, me_, (r) => r.cash) }] });
   },
 
   inventory(d) {
@@ -262,7 +277,7 @@ const VIEWS = {
       if (perWh) hbars($('#c-wh'), { title: 'By warehouse', rows: d.by_warehouse.map((w) => ({ label: w.warehouse || 'Unnamed', value: w.value, sub: `${w.skus} SKUs` })) });
       lines($('#c-trend'), { title: 'Inventory at cost (nightly)', categories: x.snapshot_trend.map((r) => r.as_of), series: [{ name: 'Inventory', slot: 1, values: x.snapshot_trend.map((r) => r.value) }], zero: false });
     }
-    lines($('#c-gl'), { title: 'Inventory accounts at month end (ledger)', categories: cats, series: [{ name: 'Ledger inventory', slot: 1, values: col(cats, gl, (r) => r.inventory) }] });
+    lines($('#c-gl'), { title: 'Inventory accounts at month end (ledger)', badge: est, categories: cats, series: [{ name: 'Ledger inventory', slot: 1, values: col(cats, gl, (r) => r.inventory) }] });
   },
 
   purchasing(d) {
@@ -301,7 +316,7 @@ const VIEWS = {
       </div>`).join('') + `<p class="muted small">${esc(d.basis)}</p>`;
     d.budgets.forEach((b, i) => {
       const cats = b.by_category.map((c) => LABEL[c.category] || c.category);
-      columns($(`#c-b${i}`), { title: 'Budget vs actual to date', categories: cats, series: [
+      columns($(`#c-b${i}`), { title: 'Budget vs actual to date', badge: est, categories: cats, series: [
         { name: 'Budget to date', slot: 1, values: b.by_category.map((c) => c.budget_to_date) }, { name: 'Actual', slot: 2, values: b.by_category.map((c) => c.actual_to_date) }] });
     });
   },
@@ -315,19 +330,19 @@ const VIEWS = {
     $('#view').innerHTML = `
       ${d.notes.map((n) => `<div class="notice">${esc(n)}</div>`).join('')}
       <div class="vgrid">
-        ${panel(`${h2('Income statement')}<div class="table-wrap"><table class="data"><thead><tr><th></th>${is.months.map((m) => `<th class="num">${esc(fmtPeriod(m.month))}</th>`).join('')}<th class="num">Total</th></tr></thead>
+        ${panel(`${h2('Income statement')}${est ? `<span class="est">${esc(est)}</span>` : ''}<div class="table-wrap"><table class="data"><thead><tr><th></th>${is.months.map((m) => `<th class="num">${esc(fmtPeriod(m.month))}</th>`).join('')}<th class="num">Total</th></tr></thead>
           <tbody>${rows.map(([k, l]) => `<tr><td>${['gross_profit', 'net_income'].includes(k) ? `<strong>${esc(l)}</strong>` : esc(l)}</td>${is.months.map((m) => `<td class="num">${esc(fmt(k, m[k]))}</td>`).join('')}<td class="num">${esc(fmt(k, is.total[k]))}</td></tr>`).join('')}</tbody></table></div>`, 'wide')}
         ${fig('c-ni')}
-        ${panel(`${h2('Balance sheet', `As of ${bs.as_of}${bs.partial ? ' (partial: opening balances not loaded yet)' : ''}`)}${table(
+        ${panel(`${h2('Balance sheet', `As of ${bs.as_of}${bs.partial ? ' (partial: opening balances not loaded yet)' : ''}`)}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(
           [['cash', 'Cash'], ['ar', 'Receivables'], ['inventory', 'Inventory'], ['asset', 'Other assets'], ['ap', 'Payables'], ['liability', 'Other liabilities'], ['equity', 'Equity']].filter(([k]) => bs[k] !== undefined).map(([k, l]) => ({ l, v: bs[k] })),
           [{ key: 'l', label: 'Category' }, { key: 'v', label: 'Balance', num: true, fmt: money }])}`)}
-        ${panel(`${h2('Reconciliation checks', 'Sub-ledgers vs the general ledger.')}${table(d.reconciliation, [{ key: 'check', label: 'Check' }, { key: 'subledger', label: 'Sub-ledger', num: true, fmt: money },
+        ${panel(`${h2('Reconciliation checks', 'Sub-ledgers vs the general ledger.')}${est ? `<span class="est">${esc(est)}</span>` : ''}${table(d.reconciliation, [{ key: 'check', label: 'Check' }, { key: 'subledger', label: 'Sub-ledger', num: true, fmt: money },
           { key: 'ledger', label: 'Ledger', num: true, fmt: money }, { key: 'difference', label: 'Difference', num: true, fmt: money },
           { key: 'ok', label: 'Status', html: (r) => (r.ok ? '<span class="chip good">✓ Agrees</span>' : '<span class="chip warn">▲ Differs</span>') }])}`, 'wide')}
         ${panel(`${h2('Account activity', 'Posted journal items in the period.')}${table(d.accounts, [{ key: 'code', label: 'Code' }, { key: 'account', label: 'Account' },
           { key: 'category', label: 'Category', fmt: (v, r) => `${LABEL[v] || v || '—'}${r.category_guessed ? ' (guessed)' : ''}` }, { key: 'debit', label: 'Debit', num: true, fmt: moneyC }, { key: 'credit', label: 'Credit', num: true, fmt: moneyC }])}`, 'wide')}
       </div>`;
-    columns($('#c-ni'), { title: 'Net income by month', categories: cats, series: [{ name: 'Net income', slot: 1, values: is.months.map((m) => m.net_income) }] });
+    columns($('#c-ni'), { title: 'Net income by month', badge: est, categories: cats, series: [{ name: 'Net income', slot: 1, values: is.months.map((m) => m.net_income) }] });
   },
 };
 
@@ -378,7 +393,9 @@ async function load() {
     if (my !== seq) return;
     ui.history = d.history_from;
     $('#freshness').textContent = `From Fulfil · synced ${ago(d.data_synced_at)} · history from ${d.history_from}`;
-    $('#notices').innerHTML = d.note ? `<div class="notice">${esc(d.note)}</div>` : '';
+    est = d.account_mapping && d.account_mapping.estimate ? d.account_mapping.label : null;
+    const showEst = s !== 'margin' || d.basis === 'ledger' || (d.totals && d.totals.ledger);
+    $('#notices').innerHTML = `${d.note ? `<div class="notice">${esc(d.note)}</div>` : ''}${showEst && !(s === 'budget' && !d.available) ? estBanner(d, s) : ''}`;
     document.title = `${SECTIONS.find(([k]) => k === s)[1]} · Valley`;
     VIEWS[s](d);
   } catch (e) {
