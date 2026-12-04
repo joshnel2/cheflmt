@@ -131,6 +131,90 @@
    "last_error": null,
    "push_count": 0,
    "created_at": "2026-12-01T15:16:45.903Z"
+  },
+  {
+   "slug": "outlook-calendar",
+   "label": "Outlook calendar (work)",
+   "scope": "work",
+   "system": "Microsoft 365",
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
+  },
+  {
+   "slug": "marlowe-family-calendar",
+   "label": "Marlowe Family calendar",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
+  },
+  {
+   "slug": "imessage",
+   "label": "Messages (iMessage and SMS)",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
+  },
+  {
+   "slug": "voicemail",
+   "label": "Voicemail transcripts",
+   "scope": "work",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
+  },
+  {
+   "slug": "linkedin",
+   "label": "LinkedIn notification emails",
+   "scope": "work",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
+  },
+  {
+   "slug": "mac-files",
+   "label": "Files from the Mac",
+   "scope": "personal",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
+  },
+  {
+   "slug": "news",
+   "label": "Industry and commodity news",
+   "scope": "work",
+   "system": null,
+   "status": "waiting",
+   "last_push_at": null,
+   "last_error": null,
+   "push_count": 0,
+   "cursor": null,
+   "created_at": "2026-12-04T19:26:19.415Z"
   }
  ],
  "agent_keys": [],
@@ -151,7 +235,7 @@
  "password_hash": null,
  "created_at": "2026-12-01T15:16:45.903Z",
  "disabled_at": null,
- "profile_version": 2,
+ "profile_version": 3,
  "permissions": [
   "finance"
  ],
