@@ -374,6 +374,26 @@ test('analysis: margin, cash forecast, statements, exceptions', { skip }, async 
 
   const b = await an.budget({});
   assert.equal(b.available, false, 'this instance has no budget module');
+  assert.equal(b.empty_state, 'No budget entered in Fulfil yet');
+  // A budget with no amounts entered is the same empty state, not a table of zeros; amounts make it appear.
+  await db.query("UPDATE valley.sync_state SET phase = 'incremental' WHERE model IN ('budget', 'budget_line')");
+  try {
+    const acct = (await db.query('SELECT id FROM valley.account ORDER BY id LIMIT 1')).rows[0].id;
+    await db.query('INSERT INTO valley.budget (id, name, start_date, end_date) VALUES (900, $1, $2, $3)', ['FY plan', ago(30), ago(-300)]);
+    await db.query('INSERT INTO valley.budget_line (id, budget_id, account_id, amount) VALUES (901, 900, $1, 0)', [acct]);
+    const empty = await an.budget({});
+    assert.equal(empty.available, false);
+    assert.equal(empty.empty_state, 'No budget entered in Fulfil yet');
+    assert.match(empty.note, /FY plan has no amounts/);
+    await db.query('UPDATE valley.budget_line SET amount = 1200 WHERE id = 901');
+    const full = await an.budget({});
+    assert.equal(full.available, true);
+    assert.equal(full.budgets[0].lines[0].budget_full, 1200);
+  } finally {
+    await db.query('DELETE FROM valley.budget_line WHERE id = 901');
+    await db.query('DELETE FROM valley.budget WHERE id = 900');
+    await db.query("UPDATE valley.sync_state SET phase = 'unavailable' WHERE model IN ('budget', 'budget_line')");
+  }
 
   const { exceptions, THRESHOLDS } = await import('../src/finance/exceptions.js');
   const keep = { ...THRESHOLDS };

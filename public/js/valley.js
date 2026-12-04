@@ -302,7 +302,8 @@ const VIEWS = {
 
   budget(d) {
     if (!d.available) {
-      $('#view').innerHTML = panel(`${h2('Budget vs actual')}<p>${esc(d.note)}</p>`);
+      $('#view').innerHTML = panel(`<div class="empty-state"><strong>${esc(d.empty_state || 'No budget entered in Fulfil yet')}</strong>
+        <p>${esc(d.note || '')}</p><p class="small">Once a budget is entered in Fulfil, budget vs actual by category and account appears here after the next sync.</p></div>`);
       return;
     }
     $('#view').innerHTML = d.budgets.map((b, i) => `

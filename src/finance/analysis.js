@@ -332,22 +332,26 @@ export async function priceChanges({ from, to, limit } = {}) {
 }
 
 // ---------------------------------------------------------------- budget vs actual
+export const NO_BUDGET = 'No budget entered in Fulfil yet';
 export async function budget({ as_of } = {}) {
   await ready();
   const today = as_of && /^\d{4}-\d{2}-\d{2}$/.test(as_of) ? as_of : todayET();
   const st = (await query("SELECT phase FROM valley.sync_state WHERE model IN ('budget', 'budget_line')")).rows;
-  if (st.some((x) => x.phase === 'unavailable')) return { ...(await meta()), available: false, note: 'Budgets aren\'t available from this Fulfil instance (the budget module isn\'t enabled or the API user can\'t read it).' };
+  // No usable budget is an empty state ("No budget entered in Fulfil yet"), never a table of zeros.
+  const none = async (note) => ({ ...(await meta()), available: false, empty_state: NO_BUDGET, note, budgets: [] });
+  if (st.some((x) => x.phase === 'unavailable')) return none('Budgets aren\'t available from this Fulfil instance (the budget module isn\'t enabled or the API user can\'t read it).');
   const budgets = (await query(`SELECT b.id, b.name, coalesce(b.start_date, f.start_date) AS start_date, coalesce(b.end_date, f.end_date) AS end_date
     FROM valley.budget b LEFT JOIN valley.fiscalyear f ON f.id = b.fiscalyear_id
     WHERE coalesce(b.start_date, f.start_date) <= $1 AND coalesce(b.end_date, f.end_date) >= $1 ORDER BY 3 DESC`, [today])).rows;
-  if (!budgets.length) return { ...(await meta()), available: false, note: 'No budget in Fulfil covers today. Budgets entered in Fulfil (Accounting → Budgets) show up here.' };
+  if (!budgets.length) return none('No budget in Fulfil covers today. Budgets entered in Fulfil (Accounting → Budgets) show up here.');
   const cats = await accountCategories();
   const out = [];
   for (const b of budgets) {
     const end = b.end_date < today ? b.end_date : today;
     const elapsed = Math.max(0, Math.min(1, (daysBetween(b.start_date, end) + 1) / (daysBetween(b.start_date, b.end_date) + 1)));
     const net = await accountNet(b.start_date, end);
-    const lines = (await query('SELECT account_id, sum(amount) AS amount FROM valley.budget_line WHERE budget_id = $1 AND account_id IS NOT NULL GROUP BY 1', [b.id])).rows;
+    const lines = (await query('SELECT account_id, sum(amount) AS amount FROM valley.budget_line WHERE budget_id = $1 AND account_id IS NOT NULL GROUP BY 1 HAVING coalesce(sum(amount), 0) <> 0', [b.id])).rows;
+    if (!lines.length) continue; // a budget with no amounts entered yet
     const rows = lines.map((l) => {
       const a = cats.get(l.account_id) || { code: null, name: `Account #${l.account_id}`, category: 'opex' };
       const amount = Math.abs(Number(l.amount)); // budgets are entered as positive amounts in the account's natural direction
@@ -368,6 +372,7 @@ export async function budget({ as_of } = {}) {
       lines: rows.sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance)),
     });
   }
+  if (!out.length) return none(`${budgets.map((b) => b.name).join(', ')} ${budgets.length === 1 ? 'has' : 'have'} no amounts entered in Fulfil yet. Budget lines entered in Fulfil (Accounting → Budgets) show up here.`);
   return { ...(await meta()), available: true, basis: 'Budget to date = the full budget × the share of the budget period elapsed. Actuals are posted journal items, in each account\'s natural direction.', budgets: out };
 }
 
