@@ -27,7 +27,7 @@
  "password_hash": null,
  "created_at": "2026-12-01T15:16:44.682Z",
  "disabled_at": null,
- "profile_version": 2,
+ "profile_version": 3,
  "permissions": [],
  "kind": "person"
 }
