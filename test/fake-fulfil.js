@@ -50,6 +50,7 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
     },
     remove(model, id) { db.get(model).delete(id); },
     stock: new Map(), // `${location}:${product}` -> qty
+    ignoreLocations: false,
   };
 
   function value(model, rec, field) {
@@ -108,7 +109,9 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
       recs.sort((x, y) => x.id - y.id);
       recs = recs.slice(b.offset || 0, (b.offset || 0) + (b.limit || 1000));
       if (model === 'product.product' && b.context?.locations) {
-        recs = recs.map((r) => ({ ...r, quantity: b.context.locations.reduce((t, l) => t + (api.stock.get(`${l}:${r.id}`) || 0), 0) }));
+        // ignoreLocations mimics a Fulfil that answers every location with company-wide stock.
+        const locs = api.ignoreLocations ? [...new Set([...api.stock.keys()].map((k) => Number(k.split(':')[0])))] : b.context.locations;
+        recs = recs.map((r) => ({ ...r, quantity: locs.reduce((t, l) => t + (api.stock.get(`${l}:${r.id}`) || 0), 0) }));
       }
       return send(200, recs.map((r) => encodeOut(model, r, b.fields || ['id'], MONEY, DATES, DATETIMES)));
     } catch (e) {

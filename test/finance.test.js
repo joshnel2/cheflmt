@@ -455,6 +455,49 @@ test('Valley pages and My dashboard: finance people only, agents use MCP', { ski
   }
 });
 
+test('inventory: company-wide stock repeated per warehouse is counted once; real per-warehouse stock adds up', { skip }, async () => {
+  fake.put('stock.location', { id: 7, name: 'Overflow Warehouse', type: 'warehouse', active: true, create_date: Date.now() });
+  fake.put('stock.location', { id: 8, name: 'Third Warehouse', type: 'warehouse', active: true, create_date: Date.now() });
+  fake.stock.set('7:101', 4); // 4 × $15 = $60 at warehouse 7; warehouse 5 holds 10 × $20 = $200
+  await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 }); // picks up the new locations
+  try {
+    // Fulfil ignoring the location filter: every warehouse reports the same company-wide $260.
+    fake.ignoreLocations = true;
+    assert.equal((await sync.runNightly({ fulfil: client(), deadline: Date.now() + 60e3 })).ok, true);
+    const raw = (await db.query(`SELECT count(DISTINCT location_id)::int AS n, sum(value) AS v FROM valley.inventory_snapshot WHERE as_of = $1`, [today])).rows[0];
+    assert.equal(raw.n, 3);
+    assert.equal(Number(raw.v), 780, 'raw rows repeat the company stock per warehouse');
+    let i = await queries.inventory({});
+    assert.equal(i.total_value, 260);
+    assert.equal(i.per_warehouse.per_warehouse_available, false);
+    assert.match(i.per_warehouse.note, /not available/);
+    assert.deepEqual(i.by_warehouse, []);
+    assert.equal(i.top_products_by_value.find((p) => p.sku === 'VFS-72HR').on_hand, 10);
+    assert.equal((await queries.inventory({ location_id: 7 })).total_value, 260, 'location filter falls back to the company total');
+    assert.equal((await queries.overview({})).inventory.value, 260);
+    const analysis = await import('../src/finance/analysis.js');
+    const d = await analysis.inventoryDetail({});
+    assert.equal(d.value, 260);
+    assert.equal(d.snapshot_trend.at(-1).value, 260);
+
+    // Real per-warehouse stock: the breakdown shows and the company total is the sum of warehouses.
+    fake.ignoreLocations = false;
+    assert.equal((await sync.runNightly({ fulfil: client(), deadline: Date.now() + 60e3 })).ok, true);
+    i = await queries.inventory({});
+    assert.equal(i.total_value, 260);
+    assert.equal(i.per_warehouse.per_warehouse_available, true);
+    assert.deepEqual(i.by_warehouse.map((w) => [w.warehouse, w.value]), [['Main Warehouse', 200], ['Overflow Warehouse', 60]]);
+    assert.equal((await queries.inventory({ location_id: 7 })).total_value, 60);
+  } finally {
+    fake.ignoreLocations = false;
+    fake.stock.delete('7:101');
+    fake.put('stock.location', { id: 7, name: 'Overflow Warehouse', type: 'warehouse', active: false });
+    fake.put('stock.location', { id: 8, name: 'Third Warehouse', type: 'warehouse', active: false });
+    await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+    await db.query('DELETE FROM valley.inventory_snapshot WHERE location_id IN (7, 8)');
+  }
+});
+
 test('cron endpoints need the secret and return no figures', { skip }, async () => {
   const c = new Client();
   assert.equal((await c.req('GET', '/api/cron/fulfil-sync')).status, 401);

@@ -238,17 +238,19 @@ const VIEWS = {
     const x = d.detail;
     const cats = monthsBetween(d.from, d.to);
     const gl = byKey(x.ledger_month_end, 'month');
+    // Fulfil may return company-wide stock for every warehouse; then only the company total (counted once) is shown.
+    const perWh = !d.per_warehouse || d.per_warehouse.per_warehouse_available !== false;
     if (!d.snapshot_date) {
       $('#view').innerHTML = `<div class="notice">${esc('No inventory snapshot yet. It is taken nightly from Fulfil, so the first one appears after tonight\'s run.')}</div><div class="vgrid">${fig('c-gl')}</div>`;
     } else {
       $('#view').innerHTML = `
         ${tiles([
-          { label: 'Inventory at cost', value: money(d.total_value), sub: `as of ${d.snapshot_date}` },
+          { label: 'Inventory at cost', value: money(d.total_value), sub: `Company total as of ${d.snapshot_date}${perWh ? '' : ' · counted once'}` },
           { label: 'Turns (annualized)', value: x.turns_annualized === null ? '—' : `${x.turns_annualized}×`, sub: `COGS last 90 days (${x.cogs_basis})` },
           { label: 'Days on hand', value: x.days_on_hand === null ? '—' : `${x.days_on_hand}` },
           { label: 'No sales in 90 days', value: money(x.slow_mover_value), tone: x.slow_mover_value > 0 ? 'warn' : '' },
         ])}
-        <div class="vgrid">${fig('c-wh')}${fig('c-trend')}
+        <div class="vgrid">${perWh ? fig('c-wh') : panel(`${h2('By warehouse')}<p class="na"><strong>Not available.</strong> ${esc(d.per_warehouse.note || '')}</p>`)}${fig('c-trend')}
           ${panel(`${h2('Top products by value')}${table(d.top_products_by_value, [{ key: 'sku', label: 'SKU' }, { key: 'product', label: 'Product' }, { key: 'on_hand', label: 'On hand', num: true, fmt: fmtNum },
             { key: 'unit_cost', label: 'Unit cost', num: true, fmt: moneyC }, { key: 'value', label: 'Value', num: true, fmt: money }, { key: 'sold_last_30_days', label: 'Sold 30d', num: true, fmt: fmtNum },
             { key: 'days_of_supply', label: 'Days supply', num: true, fmt: (v) => (v === null ? '—' : v) }])}`, 'wide')}
@@ -257,7 +259,7 @@ const VIEWS = {
           ${fig('c-gl')}
         </div>
         <p class="muted small">${esc(d.basis || '')}</p>`;
-      hbars($('#c-wh'), { title: 'By warehouse', rows: d.by_warehouse.map((w) => ({ label: w.warehouse || 'Unnamed', value: w.value, sub: `${w.skus} SKUs` })) });
+      if (perWh) hbars($('#c-wh'), { title: 'By warehouse', rows: d.by_warehouse.map((w) => ({ label: w.warehouse || 'Unnamed', value: w.value, sub: `${w.skus} SKUs` })) });
       lines($('#c-trend'), { title: 'Inventory at cost (nightly)', categories: x.snapshot_trend.map((r) => r.as_of), series: [{ name: 'Inventory', slot: 1, values: x.snapshot_trend.map((r) => r.value) }], zero: false });
     }
     lines($('#c-gl'), { title: 'Inventory accounts at month end (ledger)', categories: cats, series: [{ name: 'Ledger inventory', slot: 1, values: col(cats, gl, (r) => r.inventory) }] });

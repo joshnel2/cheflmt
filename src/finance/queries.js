@@ -108,7 +108,7 @@ export async function overview({ month } = {}) {
     query(`SELECT coalesce(sum(net_to_pay),0) AS total,
         coalesce(sum(net_to_pay) FILTER (WHERE coalesce(due_date, invoice_date) <= $1::date + 7),0) AS due7
       FROM valley.v_invoice WHERE side='in' AND NOT (state = ANY($2)) AND net_to_pay <> 0`, [today, CLOSED_INVOICE]),
-    query(`SELECT as_of, coalesce(sum(value),0) AS v FROM valley.inventory_snapshot WHERE as_of = (SELECT max(as_of) FROM valley.inventory_snapshot) GROUP BY as_of`),
+    query(`SELECT as_of, coalesce(sum(value),0) AS v FROM valley.v_inventory_company WHERE as_of = (SELECT max(as_of) FROM valley.inventory_snapshot) GROUP BY as_of`),
     query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale WHERE state = ANY($1)`, [OPEN_SALE]),
     query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale WHERE state = ANY($1) AND shipment_state = 'sent' AND invoice_state = 'none'`, [BOOKED_SALE]),
   ]);
@@ -119,7 +119,7 @@ export async function overview({ month } = {}) {
     prior_month: prev,
     receivables: { open_total: money(ar.rows[0].total), over_60_days_past_due: money(ar.rows[0].over60) },
     payables: { open_total: money(ap.rows[0].total), due_within_7_days_or_overdue: money(ap.rows[0].due7) },
-    inventory: inv.rows[0] ? { value: money(inv.rows[0].v), as_of: inv.rows[0].as_of } : { value: null, note: 'No inventory snapshot yet (taken nightly).' },
+    inventory: inv.rows[0] ? { value: money(inv.rows[0].v), as_of: inv.rows[0].as_of, basis: 'Company total, counted once (not summed across warehouses).' } : { value: null, note: 'No inventory snapshot yet (taken nightly).' },
     open_orders: { count: open.rows[0].n, untaxed: money(open.rows[0].v) },
     shipped_not_invoiced: { count: sni.rows[0].n, untaxed: money(sni.rows[0].v) },
     amounts: 'USD, before tax',
@@ -278,35 +278,64 @@ export async function purchasing({ from, to, limit } = {}) {
 }
 
 // ---------------------------------------------------------------- inventory
+export const PER_WAREHOUSE_UNAVAILABLE = 'Per-warehouse stock not available: Fulfil returned the same company-wide stock for every warehouse, so only the company total is shown, counted once. The breakdown will return once Fulfil reports real per-location stock.';
+
+// Whether the snapshot on asOf has a real per-warehouse breakdown. When two or more warehouses came back with identical
+// stock, Fulfil ignored the location filter: totals come from valley.v_inventory_company (each distinct result once).
+export async function inventoryStatus(asOf) {
+  const r = (await query('SELECT locations, distinct_results, duplicated FROM valley.v_inventory_status WHERE as_of = $1', [asOf])).rows[0];
+  if (!r) return { per_warehouse_available: false, locations: 0 };
+  return r.duplicated
+    ? { per_warehouse_available: false, locations: r.locations, identical_results: r.locations - r.distinct_results + 1, note: PER_WAREHOUSE_UNAVAILABLE }
+    : { per_warehouse_available: true, locations: r.locations };
+}
+
 export async function inventory({ query: q, location_id, limit } = {}) {
   await ready();
   const n = lim(limit, 20, 200);
   const last = (await query('SELECT max(as_of) AS d FROM valley.inventory_snapshot')).rows[0].d;
   if (!last) return { ...(await meta()), note: 'No inventory snapshot yet. It is taken nightly from Fulfil.' };
+  const status = await inventoryStatus(last);
+  // One warehouse's own rows only when Fulfil gave a real breakdown; otherwise the company figures, counted once.
+  const byLocation = location_id && status.per_warehouse_available;
   const params = [last];
   let where = 'i.as_of = $1';
-  if (location_id) { params.push(Number(location_id)); where += ` AND i.location_id = $${params.length}`; }
+  if (byLocation) { params.push(Number(location_id)); where += ` AND i.location_id = $${params.length}`; }
   if (q) { params.push(`%${String(q).slice(0, 80)}%`); where += ` AND (p.code ILIKE $${params.length} OR p.name ILIKE $${params.length})`; }
+  const source = byLocation ? 'valley.inventory_snapshot' : 'valley.v_inventory_company';
   const today = todayET();
-  const [byLoc, top] = await Promise.all([
-    query(`SELECT i.location_id, l.name, count(*)::int AS skus, coalesce(sum(i.value),0) AS v, coalesce(sum(i.quantity),0) AS q
-      FROM valley.inventory_snapshot i LEFT JOIN valley.location l ON l.id = i.location_id LEFT JOIN valley.product p ON p.id = i.product_id
-      WHERE ${where} GROUP BY 1,2 ORDER BY 4 DESC`, params),
+  const [total, byLoc, top] = await Promise.all([
+    query(`SELECT count(*)::int AS skus, coalesce(sum(i.quantity),0) AS q, coalesce(sum(i.value),0) AS v
+      FROM ${source} i LEFT JOIN valley.product p ON p.id = i.product_id WHERE ${where}`, params),
+    status.per_warehouse_available
+      ? query(`SELECT i.location_id, l.name, count(*)::int AS skus, coalesce(sum(i.value),0) AS v, coalesce(sum(i.quantity),0) AS q
+          FROM valley.inventory_snapshot i LEFT JOIN valley.location l ON l.id = i.location_id LEFT JOIN valley.product p ON p.id = i.product_id
+          WHERE ${where} GROUP BY 1,2 ORDER BY 4 DESC`, params)
+      : { rows: [] },
     query(`SELECT i.product_id, p.code, p.name, sum(i.quantity) AS q, sum(i.value) AS v, max(i.unit_cost) AS cost,
         (SELECT sum(net_quantity) FROM valley.v_invoice_line vl WHERE vl.product_id = i.product_id AND vl.side='out' AND vl.invoice_state = ANY($${params.length + 2})
            AND vl.invoice_date > $${params.length + 3}::date - 30 AND vl.invoice_date <= $${params.length + 3}::date) AS sold30
-      FROM valley.inventory_snapshot i LEFT JOIN valley.product p ON p.id = i.product_id
+      FROM ${source} i LEFT JOIN valley.product p ON p.id = i.product_id
       WHERE ${where} GROUP BY 1,2,3 ORDER BY 5 DESC NULLS LAST LIMIT $${params.length + 1}`, [...params, n, POSTED_INVOICE, today]),
   ]);
+  const t = total.rows[0];
   return {
     ...(await meta()), snapshot_date: last,
-    total_value: money(byLoc.rows.reduce((t, x) => t + Number(x.v), 0)),
-    by_warehouse: byLoc.rows.map((x) => ({ location_id: x.location_id, warehouse: x.name, skus: x.skus, quantity: qty(x.q), value: money(x.v) })),
+    total_value: money(t.v),
+    total_quantity: qty(t.q),
+    skus: t.skus,
+    per_warehouse: status,
+    by_warehouse: status.per_warehouse_available
+      ? byLoc.rows.map((x) => ({ location_id: x.location_id, warehouse: x.name, skus: x.skus, quantity: qty(x.q), value: money(x.v) }))
+      : [],
+    ...(location_id && !byLocation ? { location_filter_ignored: 'Per-warehouse stock is not available, so this shows company totals.' } : {}),
     top_products_by_value: top.rows.map((x) => {
       const sold = Number(x.sold30 || 0);
       return { product_id: x.product_id, sku: x.code, product: x.name, on_hand: qty(x.q), unit_cost: money(x.cost), value: money(x.v), sold_last_30_days: qty(sold), days_of_supply: sold > 0 ? Math.round(Number(x.q) / (sold / 30)) : null };
     }),
-    basis: 'On hand per warehouse (including sub-locations) valued at Fulfil cost price, taken nightly.',
+    basis: status.per_warehouse_available
+      ? 'On hand per warehouse (including sub-locations) valued at Fulfil cost price, taken nightly. Company totals add the warehouses.'
+      : 'Company-wide on hand valued at Fulfil cost price, taken nightly, counted once (Fulfil did not give a per-warehouse breakdown).',
   };
 }
 

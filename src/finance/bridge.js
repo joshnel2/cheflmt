@@ -66,7 +66,9 @@ export async function valleyInventoryRows(user) {
   return (await safely('inventory', async () => {
     const inv = await cached('inventory', async () => (await import('./queries.js')).inventory({ limit: 100 }));
     if (!inv || !inv.top_products_by_value) return [];
-    const where = (inv.by_warehouse || []).map((w) => w.warehouse).filter(Boolean).join(', ') || 'Valley warehouses';
+    const where = inv.per_warehouse && !inv.per_warehouse.per_warehouse_available
+      ? 'company-wide (per-warehouse not available)'
+      : (inv.by_warehouse || []).map((w) => w.warehouse).filter(Boolean).join(', ') || 'Valley warehouses';
     return inv.top_products_by_value.map((p) => ({
       id: null, sku: p.sku, item: p.product, location: `Valley · ${where}`, brand: 'Valley Food Storage',
       on_hand: p.on_hand, unit: null, reorder_point: null, oldest_lot_date: null,

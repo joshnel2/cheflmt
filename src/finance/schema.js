@@ -107,5 +107,23 @@ export function modelTableStatements() {
     SELECT l.*, i.side, i.party_id, i.invoice_date, i.state AS invoice_state,
       i.sign * coalesce(l.amount, 0) AS net_amount, i.sign * coalesce(l.quantity, 0) AS net_quantity
     FROM valley.invoice_line l JOIN valley.v_invoice i ON i.id = l.invoice_id`);
+  // Inventory counted once. The nightly snapshot asks Fulfil for each warehouse's stock, but Fulfil can ignore the
+  // location filter and return company-wide stock for every warehouse. Each warehouse's result gets a fingerprint
+  // (its product:quantity list); warehouses with identical results count once, so company totals are never multiplied.
+  out.push('DROP VIEW IF EXISTS valley.v_inventory_status, valley.v_inventory_company, valley.v_inventory_location');
+  out.push(`CREATE VIEW valley.v_inventory_location AS
+    SELECT as_of, location_id, count(*)::int AS skus, coalesce(sum(quantity),0) AS quantity, coalesce(sum(value),0) AS value,
+      md5(string_agg(product_id::text || ':' || coalesce(quantity,0)::text, ',' ORDER BY product_id)) AS fingerprint
+    FROM valley.inventory_snapshot GROUP BY as_of, location_id`);
+  out.push(`CREATE VIEW valley.v_inventory_company AS
+    SELECT s.as_of, s.product_id, sum(s.quantity) AS quantity, max(s.unit_cost) AS unit_cost, sum(s.value) AS value
+    FROM valley.inventory_snapshot s
+    JOIN (SELECT DISTINCT ON (as_of, fingerprint) as_of, location_id FROM valley.v_inventory_location ORDER BY as_of, fingerprint, location_id) k
+      ON k.as_of = s.as_of AND k.location_id = s.location_id
+    GROUP BY s.as_of, s.product_id`);
+  out.push(`CREATE VIEW valley.v_inventory_status AS
+    SELECT as_of, count(*)::int AS locations, count(DISTINCT fingerprint)::int AS distinct_results,
+      (count(*) > count(DISTINCT fingerprint)) AS duplicated
+    FROM valley.v_inventory_location GROUP BY as_of`);
   return out;
 }

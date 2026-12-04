@@ -454,6 +454,14 @@ table.data tr.low td { background: color-mix(in srgb, var(--danger-soft) 60%, tr
 .freshness { font-size: 13px; color: var(--muted); }
 .notice { background: var(--gold-soft); color: var(--ink-2); border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13.5px; margin-bottom: 14px; }
 .notice.bad { background: var(--danger-soft); }
+.na { color: var(--muted); font-size: 13.5px; margin: 8px 0 0; }
+.na strong { color: var(--ink-2); }
+.empty-state { text-align: center; padding: 36px 18px; color: var(--muted); }
+.empty-state strong { display: block; color: var(--ink); font-family: var(--serif); font-size: 20px; margin-bottom: 6px; }
+.empty-state p { max-width: 560px; margin: 0 auto; font-size: 14px; }
+.est { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--gold-soft); color: var(--gold); white-space: nowrap; vertical-align: middle; }
+.est::before { content: "≈"; font-weight: 700; }
+.tile .est { margin-top: 6px; }
 .table-wrap { overflow-x: auto; }
 .exceptions .chip { margin-top: 2px; }
 .acct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }

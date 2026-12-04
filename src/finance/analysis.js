@@ -285,17 +285,17 @@ export async function inventoryDetail({ from, to, limit } = {}) {
   const today = todayET();
   const last = (await query('SELECT max(as_of) AS d FROM valley.inventory_snapshot')).rows[0].d;
   const [trend, gl, slow] = await Promise.all([
-    query(`SELECT as_of, sum(value) AS v FROM valley.inventory_snapshot WHERE as_of BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`, [r.from, r.to]),
+    query(`SELECT as_of, sum(value) AS v FROM valley.v_inventory_company WHERE as_of BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`, [r.from, r.to]),
     monthEndSeries(['inventory'], monthsIn(r.from, r.to)),
     last ? query(`SELECT i.product_id, p.code, p.name, sum(i.quantity) AS q, sum(i.value) AS v,
         (SELECT max(vl.invoice_date) FROM valley.v_invoice_line vl WHERE vl.product_id = i.product_id AND vl.side = 'out' AND vl.invoice_state = ANY($2)) AS last_sold
-      FROM valley.inventory_snapshot i LEFT JOIN valley.product p ON p.id = i.product_id
+      FROM valley.v_inventory_company i LEFT JOIN valley.product p ON p.id = i.product_id
       WHERE i.as_of = $1 AND i.value > 0
       GROUP BY 1, 2, 3
       HAVING NOT EXISTS (SELECT 1 FROM valley.v_invoice_line vl WHERE vl.product_id = i.product_id AND vl.side = 'out' AND vl.invoice_state = ANY($2) AND vl.invoice_date > $3::date - 90)
       ORDER BY 5 DESC LIMIT $4`, [last, POSTED_INVOICE, today, n]) : { rows: [] },
   ]);
-  const value = last ? Number((await query('SELECT coalesce(sum(value),0) AS v FROM valley.inventory_snapshot WHERE as_of = $1', [last])).rows[0].v) : null;
+  const value = last ? Number((await query('SELECT coalesce(sum(value),0) AS v FROM valley.v_inventory_company WHERE as_of = $1', [last])).rows[0].v) : null;
   const c90 = await cogsBetween(addDays(today, -90), today);
   return {
     snapshot_date: last, value: money(value),
@@ -381,7 +381,7 @@ export async function statements({ from, to } = {}) {
     categoryBalances(today),
     query(`SELECT coalesce(sum(net_to_pay),0) AS v FROM valley.v_invoice WHERE side='out' AND NOT (state = ANY($1)) AND net_to_pay <> 0`, [CLOSED_INVOICE]),
     query(`SELECT coalesce(sum(net_to_pay),0) AS v FROM valley.v_invoice WHERE side='in' AND NOT (state = ANY($1)) AND net_to_pay <> 0`, [CLOSED_INVOICE]),
-    query(`SELECT as_of, coalesce(sum(value),0) AS v FROM valley.inventory_snapshot WHERE as_of = (SELECT max(as_of) FROM valley.inventory_snapshot) GROUP BY 1`),
+    query(`SELECT as_of, coalesce(sum(value),0) AS v FROM valley.v_inventory_company WHERE as_of = (SELECT max(as_of) FROM valley.inventory_snapshot) GROUP BY 1`),
   ]);
   const check = (name, sub, gl, note) => {
     const diff = sub - gl;
