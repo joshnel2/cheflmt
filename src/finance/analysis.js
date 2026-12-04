@@ -150,10 +150,10 @@ export async function forecast({ other_weekly } = {}) {
   const [ar, ap, so, po, cash, suggested] = await Promise.all([
     query(`SELECT coalesce(due_date, invoice_date + 30, $2::date) AS d, net_to_pay AS v FROM valley.v_invoice WHERE side='out' AND NOT (state = ANY($1)) AND net_to_pay <> 0`, [CLOSED_INVOICE, today]),
     query(`SELECT coalesce(due_date, invoice_date + 30, $2::date) AS d, net_to_pay AS v FROM valley.v_invoice WHERE side='in' AND NOT (state = ANY($1)) AND net_to_pay <> 0`, [CLOSED_INVOICE, today]),
-    query(`SELECT greatest(coalesce(sale_date, $2::date), $2::date) + 37 AS d, coalesce(total_amount, untaxed_amount) AS v FROM valley.sale WHERE state = ANY($1) AND coalesce(invoice_state, 'none') = 'none'`, [OPEN_SALE, today]),
+    query(`SELECT greatest(coalesce(sale_date, $2::date), $2::date) + 37 AS d, coalesce(total_amount, untaxed_amount) AS v FROM valley.v_sale WHERE state = ANY($1) AND coalesce(invoice_state, 'none') = 'none'`, [OPEN_SALE, today]),
     query(`SELECT greatest(coalesce((SELECT max(delivery_date) FROM valley.purchase_line l WHERE l.purchase_id = p.id), p.purchase_date + 14, $2::date), $2::date) + 30 AS d,
         coalesce(p.total_amount, p.untaxed_amount) AS v
-      FROM valley.purchase p WHERE p.state = ANY($1) AND coalesce(p.invoice_state, 'none') = 'none'`, [OPEN_PO, today]),
+      FROM valley.v_purchase p WHERE p.state = ANY($1) AND coalesce(p.invoice_state, 'none') = 'none'`, [OPEN_PO, today]),
     cashNow(today),
     suggestedWeeklyOther(today),
   ]);
@@ -190,7 +190,7 @@ export async function forecast({ other_weekly } = {}) {
     weeks_below_zero: out.filter((w) => w.closing < 0).length,
     assumptions: [
       'Starts from today\'s balance of the cash and bank accounts.',
-      'Open customer invoices are collected on their due date (invoice date + 30 days when there is none); overdue ones are counted in week 1.',
+      'Open customer invoices are collected on their due date (Fulfil\'s due date, else the journal entry\'s maturity date, else the invoice date); overdue ones are counted in week 1.',
       'Open supplier bills are paid on their due date; overdue ones in week 1.',
       'Open sales orders not invoiced yet: invoiced about a week out and collected 30 days later.',
       'Open purchase orders not billed yet: paid 30 days after their latest delivery date (order date + 14 days when there is none).',
@@ -199,32 +199,54 @@ export async function forecast({ other_weekly } = {}) {
   };
 }
 
+// What Fulfil's journal holds. Bank activity, payroll and bill payments are kept outside Fulfil, so the journal has
+// only invoices, stock moves and Amazon settlements: cash movement and operating expenses built on it are incomplete.
+export const JOURNAL_NOTE = 'Fulfil\'s journal only has invoice, stock and Amazon entries posted. Bank deposits and withdrawals, payroll and bill payments are not in it, so cash movement here and operating expenses (and net income) are incomplete. Treat cash balances and cash in/out as partial until bank activity is posted in Fulfil.';
+const MAX_WEEKS = 105;
+
 export async function cash({ from, to, other_weekly } = {}) {
   await ready();
   const r = range({ from, to });
   const today = todayET();
-  const now = await cashNow(today);
-  const ids = now.accounts.map((a) => a.account_id);
-  const weekStart = addDays(mondayOf(today), -12 * 7);
-  const [moves, series, fc] = await Promise.all([
+  const cats = await accountCategories();
+  const ids = [...cats.values()].filter((a) => a.category === 'cash').map((a) => a.id);
+  // Weekly cash in/out across the selected period (the last ~2 years of it at most).
+  let weekStart = mondayOf(r.from);
+  if (daysBetween(weekStart, r.to) / 7 >= MAX_WEEKS) weekStart = mondayOf(addDays(r.to, -(MAX_WEEKS - 1) * 7));
+  const nWeeks = Math.floor(daysBetween(weekStart, r.to) / 7) + 1;
+  const [now, opening, closing, moves, series, fc, journals] = await Promise.all([
+    cashNow(today),
+    cashNow(addDays(r.from, -1)),
+    cashNow(r.to),
     ids.length ? query(`SELECT to_char(date_trunc('week', coalesce(ml.date, m.date)), 'YYYY-MM-DD') AS w, coalesce(sum(ml.debit),0) AS cash_in, coalesce(sum(ml.credit),0) AS cash_out
-      FROM valley.move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
-      WHERE ml.account_id = ANY($1) AND coalesce(ml.date, m.date) BETWEEN $2 AND $3 AND (m.state IS NULL OR m.state = 'posted') GROUP BY 1 ORDER BY 1`, [ids, weekStart, today]) : { rows: [] },
+      FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
+      WHERE ml.account_id = ANY($1) AND coalesce(ml.date, m.date) BETWEEN $2 AND $3 AND (m.state IS NULL OR m.state = 'posted') GROUP BY 1 ORDER BY 1`, [ids, [weekStart, r.from].sort().at(-1), r.to]) : { rows: [] },
     monthEndSeries(['cash'], monthsIn(r.from, r.to)),
     forecast({ other_weekly }),
+    query(`SELECT coalesce(j.name, j.code, 'No journal') AS journal, j.type, count(DISTINCT m.id)::int AS entries
+      FROM valley.move m LEFT JOIN valley.journal j ON j.id = m.journal_id
+      WHERE m.date BETWEEN $1 AND $2 AND (m.state IS NULL OR m.state = 'posted') AND EXISTS (SELECT 1 FROM valley.v_move_line ml WHERE ml.move_id = m.id)
+      GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20`, [r.from, r.to]),
   ]);
   const byWeek = new Map(moves.rows.map((x) => [x.w, x]));
+  const weekly = Array.from({ length: nWeeks }, (_, i) => {
+    const w = addDays(weekStart, i * 7);
+    const x = byWeek.get(w);
+    return { week_start: w, cash_in: money(x?.cash_in || 0), cash_out: money(x?.cash_out || 0), net: money(Number(x?.cash_in || 0) - Number(x?.cash_out || 0)) };
+  });
+  const tin = weekly.reduce((t, w) => t + w.cash_in, 0);
+  const tout = weekly.reduce((t, w) => t + w.cash_out, 0);
   return {
     ...(await meta()), from: r.from, to: r.to,
-    cash_today: money(now.total),
+    cash_today: money(now.total), cash_today_as_of: today,
     accounts: now.accounts.map((a) => ({ ...a, balance: money(a.balance) })),
+    period: { opening: money(opening.total), opening_as_of: opening.as_of, closing: money(closing.total), closing_as_of: closing.as_of, cash_in: money(tin), cash_out: money(tout), net_change: money(closing.total - opening.total) },
     month_end: series.map((x) => ({ month: x.month, cash: money(x.cash), partial: x.partial })),
-    weekly_movement: Array.from({ length: 13 }, (_, i) => {
-      const w = addDays(weekStart, i * 7);
-      const x = byWeek.get(w);
-      return { week_start: w, cash_in: money(x?.cash_in || 0), cash_out: money(x?.cash_out || 0), net: money(Number(x?.cash_in || 0) - Number(x?.cash_out || 0)) };
-    }),
+    weekly_movement: weekly,
+    weekly_movement_from: weekStart,
     forecast: fc,
+    journals_in_period: journals.rows.map((x) => ({ journal: x.journal, type: x.type, entries: x.entries })),
+    journal_note: JOURNAL_NOTE,
     accounts_note: now.accounts.some((a) => a.guessed) ? 'Cash accounts were picked from account names; an admin can correct them in Admin → Valley accounts.' : undefined,
   };
 }
@@ -271,7 +293,7 @@ export async function payablesSchedule() {
 export async function shippedNotInvoiced({ limit } = {}) {
   await ready();
   const today = todayET();
-  const r = await query(`SELECT id, number, party_id, sale_date, untaxed_amount FROM valley.sale
+  const r = await query(`SELECT id, number, party_id, sale_date, untaxed_amount FROM valley.v_sale
     WHERE state = ANY($1) AND shipment_state = 'sent' AND coalesce(invoice_state, 'none') = 'none' ORDER BY untaxed_amount DESC NULLS LAST LIMIT $2`, [BOOKED_SALE, lim(limit, 20, 200)]);
   const names = await partyNames(r.rows.map((x) => x.party_id));
   return r.rows.map((x) => ({ number: x.number, customer: nameOf(names, x.party_id), sale_date: x.sale_date, days_since_order: x.sale_date ? daysBetween(x.sale_date, today) : null, untaxed: money(x.untaxed_amount) }));
@@ -318,7 +340,7 @@ export async function priceChanges({ from, to, limit } = {}) {
         row_number() OVER (PARTITION BY l.product_id ORDER BY p.purchase_date, l.id) AS rn_first,
         row_number() OVER (PARTITION BY l.product_id ORDER BY p.purchase_date DESC, l.id DESC) AS rn_last,
         count(*) OVER (PARTITION BY l.product_id) AS n
-      FROM valley.purchase_line l JOIN valley.purchase p ON p.id = l.purchase_id
+      FROM valley.purchase_line l JOIN valley.v_purchase p ON p.id = l.purchase_id
       WHERE p.state = ANY($3) AND p.purchase_date BETWEEN $1 AND $2 AND l.unit_price IS NOT NULL AND l.unit_price > 0 AND l.product_id IS NOT NULL)
     SELECT pl.product_id, pr.code, pr.name, max(n) AS n,
       max(unit_price) FILTER (WHERE rn_first = 1) AS first_price, min(purchase_date) FILTER (WHERE rn_first = 1) AS first_date,
@@ -381,9 +403,10 @@ export async function statements({ from, to } = {}) {
   await ready();
   const r = range({ from, to });
   const today = todayET();
-  const [is, bs, arSub, apSub, invSnap] = await Promise.all([
+  const [is, bs, glToday, arSub, apSub, invSnap] = await Promise.all([
     incomeStatement(r.from, r.to),
-    categoryBalances(today),
+    categoryBalances(r.to, { earnings: true }),
+    r.to === today ? null : categoryBalances(today),
     query(`SELECT coalesce(sum(net_to_pay),0) AS v FROM valley.v_invoice WHERE side='out' AND NOT (state = ANY($1)) AND net_to_pay <> 0`, [CLOSED_INVOICE]),
     query(`SELECT coalesce(sum(net_to_pay),0) AS v FROM valley.v_invoice WHERE side='in' AND NOT (state = ANY($1)) AND net_to_pay <> 0`, [CLOSED_INVOICE]),
     query(`SELECT as_of, coalesce(sum(value),0) AS v FROM valley.v_inventory_company WHERE as_of = (SELECT max(as_of) FROM valley.inventory_snapshot) GROUP BY 1`),
@@ -393,21 +416,29 @@ export async function statements({ from, to } = {}) {
     return { check: name, subledger: money(sub), ledger: money(gl), difference: money(diff), ok: Math.abs(diff) <= Math.max(100, Math.abs(gl) * 0.01), note };
   };
   const invGl = invSnap.rows[0] ? (await categoryBalances(invSnap.rows[0].as_of)).by_category.inventory || 0 : null;
+  // Open invoices are only known as of today, so the checks compare with today's ledger whatever the period.
+  const gl = (glToday || bs).by_category;
   const recon = [
-    check('Receivables: open customer invoices vs AR accounts', Number(arSub.rows[0].v), bs.by_category.ar || 0),
-    check('Payables: open supplier bills vs AP accounts', Number(apSub.rows[0].v), bs.by_category.ap || 0),
+    check('Receivables: open customer invoices vs AR accounts (today)', Number(arSub.rows[0].v), gl.ar || 0),
+    check('Payables: open supplier bills vs AP accounts (today)', Number(apSub.rows[0].v), gl.ap || 0),
   ];
   if (invSnap.rows[0]) recon.push(check(`Inventory: stock valued at cost (${invSnap.rows[0].as_of}) vs inventory accounts`, Number(invSnap.rows[0].v), invGl, 'Stock is valued at current cost price; the ledger at historical cost, so small differences are normal.'));
   const fmt = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === 'number' ? (k.endsWith('_pct') ? (v === null ? null : Math.round(v * 10) / 10) : money(v)) : v]));
-  const tot = is.months.reduce((t, m) => { for (const k of ['revenue', 'cogs', 'gross_profit', 'opex', 'other_income', 'other_expense', 'net_income']) t[k] = (t[k] || 0) + m[k]; return t; }, {});
+  const KEYS = ['revenue', 'cogs', 'gross_profit', 'opex', 'other_income', 'other_expense', 'net_income'];
+  const tot = is.months.reduce((t, m) => { for (const k of KEYS) t[k] += m[k]; return t; }, Object.fromEntries(KEYS.map((k) => [k, 0])));
   return {
     ...(await meta()), from: r.from, to: r.to,
     income_statement: { months: is.months.map(fmt), total: { ...fmt(tot), gross_margin_pct: pct(tot.gross_profit || 0, tot.revenue || 0) } },
-    balance_sheet: { as_of: today, partial: bs.partial, ...Object.fromEntries(Object.entries(bs.by_category).map(([k, v]) => [k, money(v)])) },
+    balance_sheet: {
+      as_of: r.to, partial: bs.partial, fiscal_year_start: bs.fiscal_year_start,
+      ...Object.fromEntries(Object.entries(bs.by_category).map(([k, v]) => [k, money(v)])),
+      total_equity: money((bs.by_category.equity || 0) + (bs.by_category.current_year_earnings || 0)),
+    },
     reconciliation: recon,
     mapping_guessed: is.guessed_mapping,
     notes: [
       ...(is.guessed_mapping ? ['Some accounts are categorized by a guess from their type, name or number; check them in Admin → Valley accounts.'] : []),
+      JOURNAL_NOTE,
       ...(bs.partial ? [`Balances start from zero on ${backfillFrom()} because Fulfil's opening balances haven't been read yet (the nightly job does this).`] : []),
     ],
   };

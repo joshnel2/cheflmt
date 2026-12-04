@@ -14,6 +14,7 @@ import { query, tx, migrate, acquireLease, releaseLease } from './db.js';
 import { MODELS, BACKFILL_FROM_DEFAULT, backfillDomains, fieldsOf } from './models.js';
 import { FulfilClient, FulfilError } from './fulfil.js';
 import { seal, safeError } from './secure.js';
+import { valleyCompany } from './company.js';
 
 const PAGE = Number(process.env.FULFIL_PAGE_SIZE || 500);
 const OVERLAP_MS = 10 * 60 * 1000;   // re-read the last 10 minutes of changes each pass (late commits)
@@ -89,22 +90,46 @@ async function saveState(c, key, patch) {
   await c.query(`UPDATE valley.sync_state SET ${sets} WHERE model = $1`, [key, ...keys.map((k) => patch[k])]);
 }
 
+// Which of the spec's fields this Fulfil instance has. Re-checked nightly (runNightly clears fields_checked), so a field
+// skipped once is tried again. Only a 400/404 that names the field marks it missing (fulfil.js invalidFields); any
+// other error leaves the last list in place. When a field starts working (or is new in models.js) the model is
+// backfilled again so existing rows get it.
 async function checkFields(fulfil, spec, state) {
   if (state.fields_checked) return true;
+  let bad;
   try {
-    const bad = await fulfil.invalidFields(spec.model, fieldsOf(spec).concat(['create_date', 'write_date']), spec.ref ? INACTIVE : undefined);
-    await saveState({ query }, spec.key, { fields_checked: true, invalid_fields: bad, last_error: null });
-    state.fields_checked = true;
-    state.invalid_fields = bad;
-    return true;
+    bad = await fulfil.invalidFields(spec.model, fieldsOf(spec).concat(['create_date', 'write_date']), spec.ref ? INACTIVE : undefined);
   } catch (e) {
-    if (e instanceof FulfilError && spec.optional && e.status !== 0 && e.status !== 401 && e.status !== 429) {
+    const fulfilSaid = e instanceof FulfilError && e.status !== 0 && e.status !== 401 && e.status !== 429;
+    if (fulfilSaid && state.last_success_at) {
+      // A model that synced before: a failed re-check drops nothing. Keep the last list of missing fields (fields_checked
+      // stays false, so it is tried again next run); fields new in models.js are still requested and backfilled.
+      state.recheck_error = `Couldn't re-check which fields Fulfil has (${safeError(e)}); kept the previous list.`;
+      await applyFields(spec, state, state.invalid_fields || [], { fields_checked: false });
+      return true;
+    }
+    if (fulfilSaid && spec.optional) {
       await saveState({ query }, spec.key, { phase: 'unavailable', last_error: `Not available on this Fulfil instance (${safeError(e)})` });
       state.phase = 'unavailable';
       return false;
     }
     throw e;
   }
+  await applyFields(spec, state, bad, { fields_checked: true, last_error: null });
+  return true;
+}
+
+async function applyFields(spec, state, bad, extra) {
+  const active = fieldsOf(spec).filter((f) => !bad.includes(f));
+  const before = state.fields_synced;
+  // Unknown history (rows synced before fields were tracked) counts every field as new, once.
+  const added = before ? active.filter((f) => !before.includes(f)) : active;
+  const patch = { ...extra, invalid_fields: bad, fields_synced: active };
+  if (added.length && state.phase === 'incremental') {
+    Object.assign(patch, { phase: 'backfill', backfill_started_at: null, backfill_last_id: 0, domain_variant: 0, rows_total: 0 });
+  }
+  await saveState({ query }, spec.key, patch);
+  Object.assign(state, patch);
 }
 
 const requestFields = (spec, state) => {
@@ -222,6 +247,8 @@ export async function runSync({ deadline = Date.now() + 240e3, fulfil = new Fulf
       const s = (stats[spec.key] = stats[spec.key] || { fetched: 0 });
       try {
         if (!(await checkFields(fulfil, spec, st))) { s.unavailable = true; return; }
+        if (st.recheck_error) { s.note = st.recheck_error; delete st.recheck_error; }
+        if (fn === incrementalModel && st.phase !== 'incremental') { s.refetch = 'new fields: backfilling again'; return; } // picked up by the backfill pass below
         s.done = await fn(fulfil, spec, st, deadline, s);
       } catch (e) {
         s.error = safeError(e);
@@ -336,12 +363,14 @@ export async function runNightly({ deadline = Date.now() + 240e3, fulfil = new F
     const step = async (name, fn) => {
       try { stats[name] = { rows: await fn() }; } catch (e) { stats[name] = { error: safeError(e) }; }
     };
+    // Every model's fields are re-checked on the next sync, so a field skipped after an error is tried again.
+    await query("UPDATE valley.sync_state SET fields_checked = false WHERE phase <> 'unavailable'");
     const opening = addDays(backfillFrom(), -1);
     const have = (await query('SELECT 1 FROM valley.account_balance WHERE as_of = $1 LIMIT 1', [opening])).rowCount;
     if (!have) await step('opening_balances', () => accountBalances(fulfil, opening));
     await step('balances', () => accountBalances(fulfil, asOf));
     await step('inventory', () => inventorySnapshot(fulfil, asOf, deadline));
-    await step('aging', async () => { await agingSnapshot(asOf); return (await query('SELECT count(*)::int AS n FROM valley.aging_snapshot WHERE as_of = $1', [asOf])).rows[0].n; });
+    await step('aging', async () => { await valleyCompany(); await agingSnapshot(asOf); return (await query('SELECT count(*)::int AS n FROM valley.aging_snapshot WHERE as_of = $1', [asOf])).rows[0].n; });
   });
 }
 

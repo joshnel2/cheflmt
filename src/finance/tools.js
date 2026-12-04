@@ -21,8 +21,8 @@ export const FINANCE_TOOLS = [
   },
   {
     name: 'valley_overview',
-    description: `Headline numbers for ${V} for a month (default: this month to date) vs the prior month: invoiced revenue, orders booked, purchases, open AR (and over 60 days), open AP (and due within 7 days), inventory value, open orders, shipped-but-not-invoiced.`,
-    input_schema: obj({ month: { type: 'string', description: 'YYYY-MM. Default: the current month.' } }),
+    description: `Headline numbers for ${V}: invoiced revenue, orders booked and purchases for a period (from/to, compared with the equal-length period before it) or a month (default: this month to date vs the prior month), plus open AR (and over 60 days), open AP (and due within 7 days), inventory value, open orders and shipped-but-not-invoiced as of today.`,
+    input_schema: obj({ month: { type: 'string', description: 'YYYY-MM. Default: the current month.' }, from: date('Start date (instead of month)'), to: date('End date (instead of month)') }),
     run: (u, a) => q.overview(a),
   },
   {
@@ -45,14 +45,14 @@ export const FINANCE_TOOLS = [
   },
   {
     name: 'valley_receivables',
-    description: `Accounts receivable for ${V}: aging buckets, DSO, amounts coming due, and the customers owing the most.`,
-    input_schema: obj({ limit: int('How many customers to list (default 15).') }),
+    description: `Accounts receivable for ${V}: aging buckets, DSO, amounts coming due and the customers owing the most (as of today). With from/to, also what was invoiced in that period and how much of it is still open.`,
+    input_schema: obj({ limit: int('How many customers to list (default 15).'), from: date('Period start (optional)'), to: date('Period end (optional)') }),
     run: (u, a) => q.receivables(a),
   },
   {
     name: 'valley_payables',
-    description: `Accounts payable for ${V}: aging buckets, what is due in the next 7 and 8-14 days, and the suppliers owed the most.`,
-    input_schema: obj({ limit: int('How many suppliers to list (default 15).') }),
+    description: `Accounts payable for ${V}: aging buckets, what is due in the next 7 and 8-14 days and the suppliers owed the most (as of today). With from/to, also what was billed in that period and how much is still unpaid.`,
+    input_schema: obj({ limit: int('How many suppliers to list (default 15).'), from: date('Period start (optional)'), to: date('Period end (optional)') }),
     run: (u, a) => q.payables(a),
   },
   {
@@ -93,8 +93,8 @@ export const FINANCE_TOOLS = [
   },
   {
     name: 'valley_cash_forecast',
-    description: `Cash for ${V}: today's bank balances, weekly cash in/out for the last 13 weeks, month-end cash, and a 13-week forecast from open receivables, payables, sales and purchase orders (assumptions listed). Pass other_weekly to override the weekly payroll/rent/other spending estimate.`,
-    input_schema: obj({ from: date('Start date for the month-end history'), to: date('End date'), other_weekly: { type: 'number', description: 'Weekly spending with no bill in Fulfil (default: average weekly operating expense of the last 8 weeks).' } }),
+    description: `Cash for ${V}: today's bank balances, cash at the start and end of the period, weekly cash in/out across the period, month-end cash, and a 13-week forecast from open receivables, payables, sales and purchase orders (assumptions listed). Fulfil's journal has no bank, payroll or bill-payment entries, so cash movement is partial (journal_note). Pass other_weekly to override the weekly payroll/rent/other spending estimate.`,
+    input_schema: obj({ from: date('Period start'), to: date('Period end'), other_weekly: { type: 'number', description: 'Weekly spending with no bill in Fulfil (default: average weekly operating expense of the last 8 weeks).' } }),
     run: (u, a) => an.cash(a),
   },
   {
@@ -105,7 +105,7 @@ export const FINANCE_TOOLS = [
   },
   {
     name: 'valley_statements',
-    description: `${V} income statement by month (revenue, COGS, gross profit, operating expenses, net income), today's balance sheet by category, and checks that receivables, payables and inventory agree with the ledger.`,
+    description: `${V} income statement by month (revenue, COGS, gross profit, operating expenses, net income), the balance sheet by category at the period end (with current-year earnings), and checks that receivables, payables and inventory agree with the ledger.`,
     input_schema: obj({ from: date('Start date'), to: date('End date') }),
     run: (u, a) => an.statements(a),
   },

@@ -496,3 +496,8 @@ table.data tr.low td { background: color-mix(in srgb, var(--danger-soft) 60%, tr
 .todo .due-edit:hover, .todo .due-edit:focus { border-color: var(--line); background: var(--surface); }
 .add-todo select { width: auto; flex: none; }
 @media (max-width: 600px) { .add-todo { flex-wrap: wrap; } .add-todo input[type=text] { flex-basis: 100%; } }
+
+/* Valley: a heading over each row of tiles, saying which period (or "as of today") the figures cover */
+.tile-head { font-size: 0.95rem; font-weight: 600; margin: 16px 0 8px; }
+.tile-head:first-child { margin-top: 4px; }
+.tile-head .muted { font-weight: 400; }

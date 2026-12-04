@@ -92,17 +92,39 @@ export function modelTableStatements() {
     if (m.keepRaw) out.push(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS raw_enc bytea`);
     for (const ix of m.index || []) out.push(`CREATE INDEX IF NOT EXISTS ${m.table}_${ix} ON ${t} (${ix})`);
   }
-  out.push('DROP VIEW IF EXISTS valley.v_invoice_line, valley.v_invoice');
+  // Which fields each model was last fetched with (a field that starts working again triggers a re-backfill).
+  out.push('ALTER TABLE valley.sync_state ADD COLUMN IF NOT EXISTS fields_synced text[]');
+  // Fulfil holds several companies (Holdings, Valley, and the other operating companies). valley.scope names the one
+  // the portal reports on (VALLEY_COMPANY_ID, or detected by name; see company.js). The v_* views below keep only that
+  // company's rows. Rows whose company isn't known yet (not synced, or the field isn't available) are kept.
+  out.push(`CREATE TABLE IF NOT EXISTS valley.scope (
+    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1), company_id bigint, updated_at timestamptz NOT NULL DEFAULT now())`);
+  out.push('DROP VIEW IF EXISTS valley.v_invoice_line, valley.v_invoice, valley.v_move_line, valley.v_account, valley.v_sale, valley.v_purchase');
+  const SCOPE = '(SELECT company_id FROM valley.scope WHERE id = 1)';
+  const inScope = (expr) => `(${SCOPE} IS NULL OR ${expr} IS NULL OR ${expr} = ${SCOPE})`;
+  out.push(`CREATE VIEW valley.v_account AS SELECT a.* FROM valley.account a WHERE ${inScope('a.company_id')}`);
+  out.push(`CREATE VIEW valley.v_sale AS SELECT s.* FROM valley.sale s WHERE ${inScope('s.company_id')}`);
+  out.push(`CREATE VIEW valley.v_purchase AS SELECT p.* FROM valley.purchase p WHERE ${inScope('p.company_id')}`);
+  // A journal item belongs to its account's company (accounts are per company), or its own company field if Fulfil has one.
+  out.push(`CREATE VIEW valley.v_move_line AS SELECT ml.* FROM valley.move_line ml LEFT JOIN valley.account a ON a.id = ml.account_id
+    WHERE ${inScope('coalesce(ml.company_id, a.company_id)')}`);
   // Invoices with the side (out = customer/AR, in = supplier/AP) and amounts signed so credit notes subtract.
   // Older Fulfil/Tryton versions use out_invoice/out_credit_note types with positive amounts.
+  // Open amount: Fulfil's amount_to_pay when synced; otherwise the full total of a posted invoice (to_pay_estimated).
+  // Due date: Fulfil's due date, else the earliest maturity date on the invoice's journal entry, else the invoice date.
+  const inv = MODELS.find((m) => m.table === 'invoice').cols.map((x) => x.col).filter((x) => x !== 'due_date');
   out.push(`CREATE VIEW valley.v_invoice AS
-    SELECT i.*,
+    SELECT i.id, i.create_date, i.write_date, i.synced_at, ${inv.map((x) => `i.${x}`).join(', ')},
+      coalesce(i.due_date, (SELECT min(ml.maturity_date) FROM valley.move_line ml WHERE ml.move_id = i.move_id AND i.move_id IS NOT NULL), i.invoice_date) AS due_date,
+      i.due_date AS fulfil_due_date,
       CASE WHEN i.type LIKE 'out%' THEN 'out' ELSE 'in' END AS side,
       CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END AS sign,
       (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.untaxed_amount, 0) AS net_untaxed,
       (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.total_amount, 0) AS net_total,
-      (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END) * coalesce(i.amount_to_pay, 0) AS net_to_pay
-    FROM valley.invoice i`);
+      (CASE WHEN i.type LIKE '%credit_note' THEN -1 ELSE 1 END)
+        * CASE WHEN i.amount_to_pay IS NOT NULL THEN i.amount_to_pay WHEN i.state = 'posted' THEN coalesce(i.total_amount, 0) ELSE 0 END AS net_to_pay,
+      (i.amount_to_pay IS NULL AND i.state = 'posted') AS to_pay_estimated
+    FROM valley.invoice i WHERE ${inScope('i.company_id')}`);
   out.push(`CREATE VIEW valley.v_invoice_line AS
     SELECT l.*, i.side, i.party_id, i.invoice_date, i.state AS invoice_state,
       i.sign * coalesce(l.amount, 0) AS net_amount, i.sign * coalesce(l.quantity, 0) AS net_quantity

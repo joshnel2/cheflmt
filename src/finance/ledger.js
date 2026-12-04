@@ -30,7 +30,7 @@ export function guessCategory(a) {
 // id -> { code, name, category, guessed }
 export async function accountCategories() {
   const r = await query(`SELECT a.id, a.code, a.name, a.kind, t.receivable AS t_rec, t.payable AS t_pay, t.stock AS t_stock, t.revenue AS t_rev, t.expense AS t_exp, m.category
-    FROM valley.account a LEFT JOIN valley.account_type t ON t.id = a.type_id LEFT JOIN valley.gl_account_map m ON m.account_id = a.id`);
+    FROM valley.v_account a LEFT JOIN valley.account_type t ON t.id = a.type_id LEFT JOIN valley.gl_account_map m ON m.account_id = a.id`);
   const out = new Map();
   for (const a of r.rows) out.set(a.id, { id: a.id, code: a.code, name: a.name, kind: a.kind, category: a.category || guessCategory(a), guessed: !a.category });
   return out;
@@ -79,7 +79,7 @@ const LINE_DATE = 'coalesce(ml.date, m.date)';
 async function monthlyNet(from, to) {
   const r = await query(`SELECT ml.account_id, to_char(date_trunc('month', ${LINE_DATE}), 'YYYY-MM') AS month,
       coalesce(sum(ml.debit), 0) - coalesce(sum(ml.credit), 0) AS net
-    FROM valley.move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
+    FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
     WHERE ${LINE_DATE} BETWEEN $1 AND $2 AND ${POSTED} GROUP BY 1, 2`, [from, to]);
   return r.rows.map((x) => ({ account_id: x.account_id, month: x.month, net: Number(x.net) }));
 }
@@ -114,20 +114,52 @@ export async function balancesOn(asOf) {
   const snap = (await query('SELECT max(as_of) AS d FROM valley.account_balance WHERE as_of <= $1', [asOf])).rows[0].d;
   const base = new Map();
   if (snap) {
-    for (const r of (await query('SELECT account_id, balance FROM valley.account_balance WHERE as_of = $1', [snap])).rows) base.set(r.account_id, Number(r.balance || 0));
+    // Only the reporting company's accounts (balances are per account, and accounts are per company).
+    for (const r of (await query('SELECT account_id, balance FROM valley.account_balance WHERE as_of = $1 AND account_id IN (SELECT id FROM valley.v_account)', [snap])).rows) base.set(r.account_id, Number(r.balance || 0));
   }
   const after = snap || addDays(backfillFrom(), -1);
   if (after < asOf) {
     const r = await query(`SELECT ml.account_id, coalesce(sum(ml.debit),0) - coalesce(sum(ml.credit),0) AS net
-      FROM valley.move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
+      FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
       WHERE ${LINE_DATE} > $1 AND ${LINE_DATE} <= $2 AND ${POSTED} GROUP BY 1`, [after, asOf]);
     for (const x of r.rows) base.set(x.account_id, (base.get(x.account_id) || 0) + Number(x.net));
   }
   return { as_of: asOf, from_snapshot: snap, partial: !snap, balances: base };
 }
 
-// Balance (natural sign) per category on a date.
-export async function categoryBalances(asOf) {
+// The start of the fiscal year containing asOf (the reporting company's, from Fulfil); 1 January when none is synced.
+export async function fiscalYearStart(asOf) {
+  const r = await query(`SELECT start_date FROM valley.fiscalyear
+    WHERE start_date <= $1 AND end_date >= $1
+      AND ((SELECT company_id FROM valley.scope WHERE id = 1) IS NULL OR company_id IS NULL OR company_id = (SELECT company_id FROM valley.scope WHERE id = 1))
+    ORDER BY start_date DESC LIMIT 1`, [asOf]);
+  return r.rows[0]?.start_date || `${asOf.slice(0, 4)}-01-01`;
+}
+
+// Current-year earnings on a date: income-statement accounts from the fiscal-year start through asOf (credit = profit).
+// Fulfil reports income-statement balances for the fiscal year of the date asked, so a snapshot taken inside this
+// fiscal year is the starting point; journal items after it are added. Without one, journal items from the fiscal-year
+// start (or the start of the synced history, whichever is later: then partial).
+export async function currentYearEarnings(asOf, cats) {
+  cats = cats || (await accountCategories());
+  const fy = await fiscalYearStart(asOf);
+  const plIds = [...cats.values()].filter((a) => PL.includes(a.category)).map((a) => a.id);
+  if (!plIds.length) return { as_of: asOf, fiscal_year_start: fy, amount: 0, partial: false };
+  const snap = (await query('SELECT max(as_of) AS d FROM valley.account_balance WHERE as_of <= $1 AND as_of >= $2', [asOf, fy])).rows[0].d;
+  let net = 0;
+  if (snap) net += Number((await query('SELECT coalesce(sum(balance),0) AS v FROM valley.account_balance WHERE as_of = $1 AND account_id = ANY($2)', [snap, plIds])).rows[0].v);
+  const start = snap ? addDays(snap, 1) : [fy, backfillFrom()].sort().at(-1);
+  if (start <= asOf) {
+    net += Number((await query(`SELECT coalesce(sum(ml.debit),0) - coalesce(sum(ml.credit),0) AS v
+      FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
+      WHERE ml.account_id = ANY($1) AND ${LINE_DATE} BETWEEN $2 AND $3 AND ${POSTED}`, [plIds, start, asOf])).rows[0].v);
+  }
+  return { as_of: asOf, fiscal_year_start: fy, amount: -net, partial: !snap && fy < backfillFrom() };
+}
+
+// Balance (natural sign) per category on a date. With { earnings: true } the balance sheet also gets
+// current_year_earnings (part of equity), so assets = liabilities + equity + current-year earnings.
+export async function categoryBalances(asOf, { earnings = false } = {}) {
   const [cats, b] = await Promise.all([accountCategories(), balancesOn(asOf)]);
   const out = {};
   for (const [id, v] of b.balances) {
@@ -135,7 +167,10 @@ export async function categoryBalances(asOf) {
     if (c === 'ignore' || PL.includes(c)) continue;
     out[c] = (out[c] || 0) + natural(c, v);
   }
-  return { as_of: asOf, partial: b.partial, by_category: out };
+  if (!earnings) return { as_of: asOf, partial: b.partial, by_category: out };
+  const e = await currentYearEarnings(asOf, cats);
+  out.current_year_earnings = e.amount;
+  return { as_of: asOf, partial: b.partial || e.partial, fiscal_year_start: e.fiscal_year_start, by_category: out };
 }
 
 // Month-end balances for some categories, for trend lines (one query per month; at most ~13 months).
@@ -161,7 +196,7 @@ export async function accountsInCategory(category, asOf) {
 // Net debit per account in a range (for budgets and the activity table).
 export async function accountNet(from, to) {
   const r = await query(`SELECT ml.account_id, coalesce(sum(ml.debit),0) AS debit, coalesce(sum(ml.credit),0) AS credit
-    FROM valley.move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
+    FROM valley.v_move_line ml LEFT JOIN valley.move m ON m.id = ml.move_id
     WHERE ${LINE_DATE} BETWEEN $1 AND $2 AND ${POSTED} GROUP BY 1`, [from, to]);
   return new Map(r.rows.map((x) => [x.account_id, { debit: Number(x.debit), credit: Number(x.credit) }]));
 }

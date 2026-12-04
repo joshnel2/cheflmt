@@ -82,8 +82,8 @@ export async function orders(args = {}) {
   const page = w.with(n);
   const [rows, tot] = await Promise.all([
     query(`SELECT s.id, s.number, s.reference_enc, s.party_id, s.sale_date, s.state, s.untaxed_amount, s.total_amount, s.shipment_state, s.invoice_state
-      FROM valley.sale s ${w.sql} ORDER BY s.sale_date DESC NULLS LAST, s.id DESC LIMIT ${page.ph[0]}`, page.params),
-    query(`SELECT count(*)::int AS n, coalesce(sum(s.untaxed_amount),0) AS v FROM valley.sale s ${w.sql}`, w.params),
+      FROM valley.v_sale s ${w.sql} ORDER BY s.sale_date DESC NULLS LAST, s.id DESC LIMIT ${page.ph[0]}`, page.params),
+    query(`SELECT count(*)::int AS n, coalesce(sum(s.untaxed_amount),0) AS v FROM valley.v_sale s ${w.sql}`, w.params),
   ]);
   const names = await partyNames(rows.rows.map((x) => x.party_id));
   const today = todayET();
@@ -168,8 +168,8 @@ export async function purchaseOrders(args = {}) {
   const page = w.with(n);
   const [rows, tot] = await Promise.all([
     query(`SELECT p.id, p.number, p.reference_enc, p.party_id, p.purchase_date, p.state, p.untaxed_amount, p.total_amount, p.shipment_state, p.invoice_state
-      FROM valley.purchase p ${w.sql} ORDER BY p.purchase_date DESC NULLS LAST, p.id DESC LIMIT ${page.ph[0]}`, page.params),
-    query(`SELECT count(*)::int AS n, coalesce(sum(p.untaxed_amount),0) AS v FROM valley.purchase p ${w.sql}`, w.params),
+      FROM valley.v_purchase p ${w.sql} ORDER BY p.purchase_date DESC NULLS LAST, p.id DESC LIMIT ${page.ph[0]}`, page.params),
+    query(`SELECT count(*)::int AS n, coalesce(sum(p.untaxed_amount),0) AS v FROM valley.v_purchase p ${w.sql}`, w.params),
   ]);
   const names = await partyNames(rows.rows.map((x) => x.party_id));
   const today = todayET();
@@ -194,8 +194,8 @@ export async function suppliers(args = {}) {
   const r = range({ from: args.from, to: args.to });
   const n = lim(args.limit, 20, 100);
   const ids = (await query(`SELECT DISTINCT party_id FROM (
-      SELECT party_id FROM valley.purchase WHERE purchase_date >= $1 OR state = ANY($2)
-      UNION SELECT party_id FROM valley.invoice WHERE invoice_date >= $1 AND type LIKE 'in%') x WHERE party_id IS NOT NULL`, [backfillFrom(), OPEN_PO])).rows.map((x) => Number(x.party_id));
+      SELECT party_id FROM valley.v_purchase WHERE purchase_date >= $1 OR state = ANY($2)
+      UNION SELECT party_id FROM valley.v_invoice WHERE invoice_date >= $1 AND side = 'in') x WHERE party_id IS NOT NULL`, [backfillFrom(), OPEN_PO])).rows.map((x) => Number(x.party_id));
   let pick = ids;
   let names = null;
   if (args.query) {
@@ -205,9 +205,9 @@ export async function suppliers(args = {}) {
     if (!pick.length) return { ...(await meta()), suppliers: [], note: `No supplier with activity since ${backfillFrom()} matches "${String(args.query).slice(0, 80)}".` };
   }
   const stats = await query(`
-    WITH po AS (SELECT party_id, sum(untaxed_amount) AS v, count(*)::int AS n FROM valley.purchase WHERE state = ANY($4) AND purchase_date BETWEEN $2 AND $3 GROUP BY 1),
+    WITH po AS (SELECT party_id, sum(untaxed_amount) AS v, count(*)::int AS n FROM valley.v_purchase WHERE state = ANY($4) AND purchase_date BETWEEN $2 AND $3 GROUP BY 1),
          ap AS (SELECT party_id, sum(net_to_pay) AS v FROM valley.v_invoice WHERE side = 'in' AND NOT (state = ANY($5)) AND net_to_pay <> 0 GROUP BY 1),
-         lo AS (SELECT party_id, max(purchase_date) AS d FROM valley.purchase WHERE state = ANY($4) GROUP BY 1)
+         lo AS (SELECT party_id, max(purchase_date) AS d FROM valley.v_purchase WHERE state = ANY($4) GROUP BY 1)
     SELECT p.id, coalesce(po.v,0) AS ordered, coalesce(po.n,0) AS pos, coalesce(ap.v,0) AS open_ap, lo.d AS last_po
     FROM unnest($1::bigint[]) AS p(id) LEFT JOIN po ON po.party_id = p.id LEFT JOIN ap ON ap.party_id = p.id LEFT JOIN lo ON lo.party_id = p.id
     ORDER BY ordered DESC, open_ap DESC, p.id LIMIT $6`, [pick, r.from, r.to, [...OPEN_PO, 'done'], CLOSED_INVOICE, n]);

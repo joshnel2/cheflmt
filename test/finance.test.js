@@ -58,26 +58,29 @@ function seed(f) {
   f.define('stock.location', ['name', 'code', 'type', 'parent', 'active']);
   // no sale.channel, account.budget(.line), account.statement(.line), account.payment on this "instance"
   f.define('account.account.type', ['name', 'statement', 'receivable', 'payable', 'revenue', 'expense', 'stock']);
-  f.define('account.account', ['code', 'name', 'kind', 'type', 'parent', 'active', 'debit', 'credit', 'balance']);
+  f.define('account.account', ['code', 'name', 'kind', 'type', 'parent', 'active', 'debit', 'credit', 'balance', 'company']);
   f.define('account.journal', ['name', 'code', 'type']);
-  f.define('account.fiscalyear', ['name', 'start_date', 'end_date', 'state']);
+  f.define('account.fiscalyear', ['name', 'start_date', 'end_date', 'state', 'company']);
   f.define('account.period', ['name', 'start_date', 'end_date', 'fiscalyear', 'state', 'type']);
-  f.define('sale.sale', ['number', 'reference', 'party', 'sale_date', 'state', 'channel', 'warehouse', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'invoice_state', 'shipment_state']);
+  f.define('sale.sale', ['number', 'reference', 'party', 'sale_date', 'state', 'channel', 'warehouse', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'invoice_state', 'shipment_state', 'company']);
   f.define('sale.line', ['sale', 'product', 'description', 'type', 'quantity', 'unit_price', 'amount']);
   f.define('stock.shipment.out', ['number', 'customer', 'state', 'planned_date', 'effective_date', 'warehouse']);
   f.define('stock.shipment.out.return', ['number', 'customer', 'state', 'planned_date', 'effective_date', 'warehouse']);
   f.define('stock.shipment.in', ['number', 'supplier', 'state', 'planned_date', 'effective_date', 'warehouse']);
   f.define('stock.move', ['product', 'quantity', 'from_location', 'to_location', 'planned_date', 'effective_date', 'state', 'unit_price', 'cost_price', 'shipment', 'origin']);
-  f.define('purchase.purchase', ['number', 'reference', 'party', 'purchase_date', 'state', 'warehouse', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'invoice_state', 'shipment_state']);
+  f.define('purchase.purchase', ['number', 'reference', 'party', 'purchase_date', 'state', 'warehouse', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'invoice_state', 'shipment_state', 'company']);
   f.define('purchase.line', ['purchase', 'product', 'description', 'type', 'quantity', 'unit_price', 'amount', 'delivery_date']);
-  // this "instance" has no due_date on invoices
-  f.define('account.invoice', ['number', 'reference', 'type', 'party', 'invoice_date', 'accounting_date', 'state', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'amount_to_pay']);
+  // this "instance" has no due_date, amount_to_pay_today, balance or payment_term_date on invoices
+  f.define('account.invoice', INVOICE_FIELDS);
   f.define('account.invoice.line', ['invoice', 'product', 'account', 'description', 'type', 'quantity', 'unit_price', 'amount', 'origin']);
-  f.define('account.move', ['number', 'date', 'period', 'journal', 'state', 'origin']);
-  // and move lines can only be searched by move.date (no "date" field)
+  f.define('account.move', ['number', 'date', 'period', 'journal', 'state', 'origin', 'company']);
+  // and move lines can only be searched by move.date (no "date" field) and have no company (it comes from the account)
   f.define('account.move.line', ['move', 'account', 'party', 'debit', 'credit', 'maturity_date', 'reconciliation', 'state', 'description']);
 
+  // Two companies in one Fulfil instance: Valley (1) and a sister company (2) whose records must never be counted.
   f.put('company.company', { id: 1, party: 1, currency: 1 });
+  f.put('company.company', { id: 2, party: 2, currency: 1 });
+  f.put('party.party', { id: 2, name: 'Sister Holdings Co', active: true });
   f.put('currency.currency', { id: 1, code: 'USD', name: 'US Dollar' });
   f.put('party.party', { id: 1, name: 'Valley Food Storage', active: true });
   f.put('party.party', { id: 10, name: 'Smithfield Provisions', code: 'C10', active: true });
@@ -131,7 +134,24 @@ function seed(f) {
   f.put('account.move.line', { id: 5, move: 9002, account: 203, debit: '1000', credit: '0' });
   f.put('account.move.line', { id: 6, move: 9002, account: 204, debit: '0', credit: '1000' });
   f.stock.set('5:100', 10);
+
+  // Every Valley document carries company 1 (move lines get theirs from the account).
+  for (const [model, ids] of [['account.account', [200, 201, 202, 203, 204, 205, 206]], ['sale.sale', [901, 1000, 1001]], ['purchase.purchase', [7000]],
+    ['account.invoice', [5000, 5001, 5002]], ['account.move', [9000, 9001, 9002]], ['account.fiscalyear', [1]]]) {
+    for (const id of ids) f.put(model, { id, company: 1 });
+  }
+  // The sister company: its own receivable, sale, invoice and journal entry (same account codes as Valley's).
+  f.put('account.account', { id: 210, code: '1100', name: 'Accounts Receivable', kind: 'receivable', active: true, debit: '7000', credit: '0', balance: '7000', company: 2 });
+  f.put('account.account', { id: 211, code: '4000', name: 'Sales', kind: 'revenue', active: true, debit: '0', credit: '7000', balance: '-7000', company: 2 });
+  f.put('account.account', { id: 212, code: '1010', name: 'Sister Checking', kind: 'other', active: true, debit: '0', credit: '932000', balance: '-932000', company: 2 });
+  f.put('sale.sale', { id: 1100, number: 'SO1100', party: 11, sale_date: ago(20), state: 'done', untaxed_amount: '7000.00', total_amount: '7000.00', company: 2 });
+  f.put('account.invoice', { id: 5100, number: 'SIS5100', type: 'out', party: 11, invoice_date: ago(20), state: 'posted', untaxed_amount: '7000.00', total_amount: '7000.00', amount_to_pay: '7000.00', company: 2 });
+  f.put('account.move', { id: 9100, number: 'M9100', date: ago(20), journal: 1, state: 'posted', company: 2 });
+  f.put('account.move.line', { id: 7, move: 9100, account: 210, party: 11, debit: '7000', credit: '0' });
+  f.put('account.move.line', { id: 8, move: 9100, account: 211, party: 11, debit: '0', credit: '7000' });
 }
+
+const INVOICE_FIELDS = ['number', 'reference', 'type', 'party', 'invoice_date', 'accounting_date', 'state', 'currency', 'untaxed_amount', 'tax_amount', 'total_amount', 'amount_to_pay', 'move', 'company'];
 
 const client = () => new (sync.FulfilClientForTests)();
 
@@ -201,15 +221,17 @@ test('backfill pulls the window plus open documents, skips missing models and fi
   const st = new Map((await db.query('SELECT * FROM valley.sync_state')).rows.map((x) => [x.model, x]));
   for (const k of ['sale_channel', 'budget', 'budget_line', 'statement', 'statement_line', 'payment']) assert.equal(st.get(k).phase, 'unavailable', k);
   for (const k of ['party', 'sale', 'sale_line', 'invoice', 'move_line', 'purchase']) assert.equal(st.get(k).phase, 'incremental', k);
-  assert.deepEqual(st.get('invoice').invalid_fields, ['due_date']);
-  assert.deepEqual(st.get('move_line').invalid_fields, ['date']);
+  assert.deepEqual(st.get('invoice').invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'payment_term_date']);
+  assert.deepEqual(st.get('invoice').fields_synced.filter((x) => ['company_id', 'company', 'move', 'amount_to_pay'].includes(x)).sort(), ['amount_to_pay', 'company', 'move']);
+  assert.deepEqual(st.get('move_line').invalid_fields, ['date', 'company'], 'move lines take their company from the account');
   assert.equal(st.get('move_line').domain_variant, 1, 'fell back to searching move lines by move.date');
 
   const sales = (await db.query('SELECT id FROM valley.sale ORDER BY id')).rows.map((x) => x.id);
-  assert.deepEqual(sales, [901, 1000, 1001], 'old closed order excluded; old open order included');
+  assert.deepEqual(sales, [901, 1000, 1001, 1100], 'old closed order excluded; old open order included');
   assert.deepEqual((await db.query('SELECT id FROM valley.sale_line ORDER BY id')).rows.map((x) => x.id), [2, 3, 4]);
-  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.party')).rows[0].n, 5, 'inactive parties too');
-  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.move_line')).rows[0].n, 6);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.party')).rows[0].n, 6, 'inactive parties too');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.move_line')).rows[0].n, 8);
+  assert.equal((await db.query('SELECT company_id FROM valley.invoice WHERE id = 5100')).rows[0].company_id, 2);
 });
 
 test('sensitive columns are encrypted at rest', { skip }, async () => {
@@ -451,6 +473,179 @@ test('analysis: margin, cash forecast, statements, exceptions', { skip }, async 
   } finally {
     Object.assign(THRESHOLDS, keep);
   }
+});
+
+test('company: only Valley is counted when Fulfil holds several companies', { skip }, async () => {
+  const { pickCompany, resetCompanyCache } = await import('../src/finance/company.js');
+  const o = await queries.overview({});
+  assert.equal(o.company, 'Valley Food Storage');
+  assert.deepEqual(o.company_filter, { applied: true, company_id: 1, source: 'detected' });
+  assert.equal(o.receivables.open_total, 600, "the sister company's $7,000 invoice is left out");
+  const s = await queries.sales({ from: FROM, to: today, group_by: 'month' });
+  assert.equal(s.totals.orders_booked, 720, 'sister sale left out');
+  const l = await queries.ledger({ from: FROM, to: today });
+  assert.equal(l.totals_by_category.ar, 600, 'sister journal items left out');
+  const an = await import('../src/finance/analysis.js');
+  assert.equal((await an.cashNow(today)).total, 1000, "the sister company's overdrawn checking is not Valley's cash");
+  const accts = (await import('../src/finance/ledger.js'));
+  assert.equal((await accts.accountList()).filter((a) => a.code === '1100').length, 1, 'one AR account: Valley\'s');
+
+  // VALLEY_COMPANY_ID wins over detection.
+  process.env.VALLEY_COMPANY_ID = '2';
+  resetCompanyCache();
+  try {
+    const o2 = await queries.overview({});
+    assert.equal(o2.receivables.open_total, 7000);
+    assert.equal(o2.company_filter.source, 'setting');
+  } finally {
+    delete process.env.VALLEY_COMPANY_ID;
+    resetCompanyCache();
+    await queries.ready();
+  }
+  assert.equal((await queries.overview({})).receivables.open_total, 600);
+
+  // Detection rules.
+  const list = [{ id: 1, name: '365 Holdings' }, { id: 4, name: 'Valley Food Storage, LLC' }, { id: 5, name: 'Other Foods' }];
+  assert.equal(pickCompany(list, '').id, 4);
+  assert.equal(pickCompany([{ id: 1, name: 'A' }, { id: 7, name: 'VFS Ops', code: 'VFS' }], '').id, 7);
+  const none = pickCompany([{ id: 1, name: 'A' }, { id: 2, name: 'B' }], '');
+  assert.equal(none.id, null);
+  assert.match(none.note, /combine all of them/);
+  assert.equal(pickCompany(list, 'abc').source, 'invalid_setting');
+  assert.equal(pickCompany([{ id: 3, name: 'Only Co' }], '').id, 3);
+});
+
+test('open amounts: estimated from the total when amount_to_pay is missing; due date falls back to the journal maturity', { skip }, async () => {
+  await db.query(`INSERT INTO valley.invoice (id, number, type, party_id, invoice_date, state, total_amount, untaxed_amount, amount_to_pay, move_id, company_id)
+    VALUES (99001, 'T1', 'out', 10, $1, 'posted', 250, 250, NULL, 99001, 1), (99002, 'T2', 'out', 10, $1, 'posted', 80, 80, NULL, NULL, 1),
+           (99003, 'T3', 'out', 10, $1, 'paid', 40, 40, NULL, NULL, 1)`, [ago(10)]);
+  await db.query(`INSERT INTO valley.move_line (id, move_id, account_id, debit, credit, maturity_date) VALUES (99001, 99001, 200, 250, 0, $1), (99002, 99001, 200, 0, 0, $2)`, [ago(-20), ago(-50)]);
+  try {
+    const v = new Map((await db.query('SELECT id, net_to_pay, to_pay_estimated, due_date FROM valley.v_invoice WHERE id >= 99001 AND id <= 99003')).rows.map((x) => [x.id, x]));
+    assert.equal(Number(v.get(99001).net_to_pay), 250);
+    assert.equal(v.get(99001).to_pay_estimated, true);
+    assert.equal(v.get(99001).due_date, ago(-20), 'earliest maturity on the invoice\'s journal entry');
+    assert.equal(v.get(99002).due_date, ago(10), 'no due date and no entry: the invoice date');
+    assert.equal(Number(v.get(99003).net_to_pay), 0, 'paid invoices are not open');
+    const ar = await queries.receivables({});
+    assert.equal(ar.aging.total, 600 + 250 + 80);
+    assert.equal(ar.aging.current, 250, 'not yet due');
+    assert.match(ar.open_amount_note, /full total is counted as open/);
+  } finally {
+    await db.query('DELETE FROM valley.move_line WHERE id IN (99001, 99002)');
+    await db.query('DELETE FROM valley.invoice WHERE id IN (99001, 99002, 99003)');
+  }
+  assert.equal((await queries.receivables({})).aging.total, 600);
+});
+
+test('field checks: only a 400/404 naming the field skips it; 500s throw; nightly re-checks and refetches fields that start working', { skip }, async () => {
+  const { namesField, FulfilError } = await import('../src/finance/fulfil.js');
+  assert.equal(namesField('Fulfil said 400: Unknown field "balance" on account.invoice', 'balance'), true);
+  assert.equal(namesField('Fulfil said 400: Unknown field "balance_x"', 'balance'), false);
+  assert.equal(namesField('Fulfil said 400: bad domain', 'balance'), false);
+
+  const c = client();
+  assert.deepEqual(await c.invalidFields('account.invoice', ['number', 'nope_field']), ['nope_field']);
+  fake.fail500.add('number');
+  try {
+    await assert.rejects(c.invalidFields('account.invoice', ['number', 'party']), (e) => e instanceof FulfilError && e.status === 500 && /while checking the field number/.test(e.message));
+  } finally {
+    fake.fail500.clear();
+  }
+
+  // The nightly job clears fields_checked, so the next sync re-checks every model.
+  const n = await sync.runNightly({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(n.ok, true, JSON.stringify(n));
+  assert.equal((await db.query("SELECT bool_or(fields_checked) AS any FROM valley.sync_state WHERE phase <> 'unavailable'")).rows[0].any, false);
+
+  // A 500 during the re-check drops nothing: the last list stays, and the model is checked again next run.
+  fake.fail500.add('accounting_date');
+  try {
+    const r = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+    assert.ok(r.failed.includes('invoice'), 'the invoice fetch itself still fails while Fulfil errors');
+    const st = (await db.query("SELECT invalid_fields, fields_checked, phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0];
+    assert.deepEqual(st.invalid_fields, ['due_date', 'amount_to_pay_today', 'balance', 'payment_term_date']);
+    assert.equal(st.fields_checked, false);
+    assert.equal(st.phase, 'incremental');
+  } finally {
+    fake.fail500.clear();
+  }
+  const ok = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0].phase, 'incremental', 'nothing new, no refetch');
+
+  // A field that starts working is picked up on the next re-check and every invoice is fetched again with it.
+  fake.define('account.invoice', [...INVOICE_FIELDS, 'payment_term_date']);
+  fake.put('account.invoice', { id: 5000, payment_term_date: ago(70) });
+  await db.query("UPDATE valley.sync_state SET fields_checked = false WHERE model = 'invoice'");
+  const again = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  const st = (await db.query("SELECT invalid_fields, phase FROM valley.sync_state WHERE model = 'invoice'")).rows[0];
+  assert.deepEqual(st.invalid_fields, ['due_date', 'amount_to_pay_today', 'balance']);
+  assert.equal(st.phase, 'incremental', 'refetched and back to incremental');
+  assert.equal((await db.query('SELECT payment_term_date FROM valley.invoice WHERE id = 5000')).rows[0].payment_term_date, ago(70));
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM valley.invoice')).rows[0].n, 4, 'same invoices, none lost');
+
+  // Rows synced before fields were tracked (an existing install) are fetched again once, so new columns fill in.
+  await db.query("UPDATE valley.sale SET company_id = NULL WHERE id = 1000");
+  await db.query("UPDATE valley.sync_state SET fields_checked = false, fields_synced = NULL WHERE model = 'sale'");
+  const once = await sync.runSync({ fulfil: client(), deadline: Date.now() + 60e3 });
+  assert.equal(once.ok, true, JSON.stringify(once));
+  assert.equal((await db.query('SELECT company_id FROM valley.sale WHERE id = 1000')).rows[0].company_id, 1);
+  assert.equal((await db.query("SELECT phase FROM valley.sync_state WHERE model = 'sale'")).rows[0].phase, 'incremental');
+});
+
+test('periods: every page follows the selected range, and different ranges give different totals', { skip }, async () => {
+  const A = new Client();
+  await A.login('boss');
+  const get = async (section, qs) => {
+    const r = await A.req('GET', `/api/valley/${section}?${qs}`);
+    assert.equal(r.status, 200, `${section}?${qs}: ${JSON.stringify(r.data).slice(0, 300)}`);
+    return r.data;
+  };
+  const RANGES = [`from=${FROM}&to=${today}`, `from=${ago(95)}&to=${today}`, `from=${ago(10)}&to=${today}`];
+  const ov = await Promise.all(RANGES.map((q) => get('overview', q)));
+  assert.deepEqual(ov.map((d) => d.headline.this_period.invoiced_revenue), [550, -50, 0], 'invoice ago 100 days, credit note ago 90');
+  assert.deepEqual(ov.map((d) => d.headline.this_period.orders_booked), [720, 120, 120]);
+  assert.deepEqual(ov.map((d) => d.headline.this_period.purchases_ordered), [300, 300, 0]);
+  assert.deepEqual(ov.map((d) => d.period_ledger.revenue), [600, 0, 0]);
+  assert.equal(ov[1].headline.prior_period.to, ago(96), 'compared with the equal-length period just before');
+  assert.equal(ov[0].headline.prior_period.complete, false, 'that period is before the synced history');
+  assert.deepEqual(queries.priorPeriod('2026-12-01', '2026-12-04'), { from: '2026-11-01', to: '2026-11-04', complete: '2026-11-01' >= FROM });
+  assert.deepEqual(queries.priorPeriod('2026-10-01', '2026-12-31').to, '2026-09-30');
+  assert.deepEqual(queries.priorPeriod('2026-12-01', '2026-12-31').from, '2026-11-01');
+  assert.deepEqual(queries.priorPeriod('2027-03-01', '2027-03-31').to, '2027-02-28');
+  assert.equal(ov[0].headline.receivables.as_of, today, 'open receivables are labelled as of today');
+
+  const ar = await Promise.all(RANGES.map((q) => get('receivables', q)));
+  assert.deepEqual(ar.map((d) => d.period.invoiced), [600, 0, 0]);
+  assert.deepEqual(ar.map((d) => d.period.credited), [50, 50, 0]);
+  assert.deepEqual(ar.map((d) => d.period.still_open), [600, 0, 0]);
+  assert.ok(ar.every((d) => d.aging.total === 600), 'aging is as of today whatever the period');
+
+  const cash = await Promise.all(RANGES.map((q) => get('cash', q)));
+  assert.deepEqual(cash.map((d) => d.period.cash_in), [1000, 0, 0]);
+  assert.ok(cash[0].weekly_movement.length > cash[1].weekly_movement.length && cash[1].weekly_movement.length > cash[2].weekly_movement.length, 'weekly movement spans the period');
+  assert.match(cash[0].journal_note, /not in it/);
+
+  const pur = await Promise.all(RANGES.map((q) => get('purchasing', q)));
+  assert.deepEqual(pur.map((d) => d.period.ordered_untaxed), [300, 300, 0]);
+  assert.deepEqual(pur.map((d) => d.period.billed_total), [300, 300, 300]);
+
+  const led = await Promise.all([`from=${FROM}&to=${today}`, `from=${FROM}&to=${ago(120)}`].map((q) => get('ledger', q)));
+  assert.deepEqual(led.map((d) => d.balance_sheet.as_of), [today, ago(120)], 'the balance sheet is as of the period end');
+  assert.deepEqual(led.map((d) => d.income_statement.total.revenue), [600, 0]);
+  assert.equal(led[0].balance_sheet.current_year_earnings, 400, 'revenue 600 less COGS 200 this fiscal year');
+  assert.equal(led[0].balance_sheet.total_equity, led[0].balance_sheet.equity + 400);
+
+  // Presets are worked out on the server.
+  const mtd = await get('sales', 'period=mtd');
+  assert.equal(mtd.from, `${today.slice(0, 7)}-01`);
+  assert.equal((await get('sales', 'period=all')).from, FROM, 'all history starts at the synced history');
+  assert.equal((await get('sales', `from=2000-01-01&to=${today}`)).from, FROM, 'never before the synced history');
+  const totals = await Promise.all(['period=mtd', 'period=3m', 'period=all'].map(async (q) => (await get('sales', q)).totals.orders_booked));
+  assert.equal(totals[2], 720);
+  assert.ok(totals[0] <= totals[1] && totals[1] <= totals[2]);
 });
 
 test('Valley pages and My dashboard: finance people only, agents use MCP', { skip }, async () => {

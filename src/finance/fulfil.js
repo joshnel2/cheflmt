@@ -149,13 +149,16 @@ export class FulfilClient {
     return Number(n);
   }
 
-  // Which of `fields` this instance doesn't have. Throws FulfilError if even 'id' can't be read (model missing).
+  // Which of `fields` this instance doesn't have. A field counts as missing only when Fulfil answers 400/404 with a
+  // message that names it; a 500, a timeout or any other error is thrown, so a bad moment never drops a field.
+  // Throws FulfilError if even 'id' can't be read (model missing).
   async invalidFields(model, fields, context) {
     try {
       await this.searchRead(model, { fields: ['id', ...fields], limit: 1, context });
       return [];
     } catch (e) {
-      if (!(e instanceof FulfilError) || e.status === 0 || e.status === 401 || e.status === 429) throw e;
+      // Network, auth and rate-limit failures say nothing about fields. Anything else: find the field one at a time.
+      if (!(e instanceof FulfilError) || [0, 401, 403, 429].includes(e.status)) throw e;
     }
     await this.searchRead(model, { fields: ['id'], limit: 1, context }); // throws if the model itself is unavailable
     const bad = [];
@@ -163,13 +166,17 @@ export class FulfilClient {
       try {
         await this.searchRead(model, { fields: ['id', f], limit: 1, context });
       } catch (e) {
-        if (!(e instanceof FulfilError) || e.status === 0 || e.status === 401 || e.status === 429) throw e;
-        bad.push(f);
+        if (isRequestError(e) && namesField(e.message, f)) { bad.push(f); continue; }
+        if (e instanceof FulfilError) throw new FulfilError(e.status, `${e.message} (while checking the field ${f})`, model);
+        throw e;
       }
     }
     return bad;
   }
 }
+
+const isRequestError = (e) => e instanceof FulfilError && (e.status === 400 || e.status === 404);
+export const namesField = (message, field) => new RegExp(`(^|[^A-Za-z0-9_])${field.replace(/[^A-Za-z0-9_]/g, '')}($|[^A-Za-z0-9_])`).test(String(message || ''));
 
 // Fulfil error bodies are short JSON messages about the request (unknown field, bad domain). Keep them short and
 // never include the request body.

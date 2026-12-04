@@ -36,8 +36,8 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
   const db = new Map();     // model -> Map(id -> record)
   const fields = new Map(); // model -> Set(field names this "instance" has)
   const state = { calls: 0, fail429: 0, requests: [] };
-  const MONEY = new Set(['untaxed_amount', 'tax_amount', 'total_amount', 'amount_to_pay', 'amount', 'unit_price', 'quantity', 'cost_price', 'list_price', 'debit', 'credit', 'balance', 'start_balance', 'end_balance']);
-  const DATES = new Set(['sale_date', 'purchase_date', 'invoice_date', 'accounting_date', 'due_date', 'planned_date', 'effective_date', 'date', 'maturity_date', 'start_date', 'end_date', 'delivery_date']);
+  const MONEY = new Set(['untaxed_amount', 'tax_amount', 'total_amount', 'amount_to_pay', 'amount_to_pay_today', 'amount', 'unit_price', 'quantity', 'cost_price', 'list_price', 'debit', 'credit', 'balance', 'start_balance', 'end_balance']);
+  const DATES = new Set(['sale_date', 'purchase_date', 'invoice_date', 'accounting_date', 'due_date', 'planned_date', 'effective_date', 'date', 'maturity_date', 'start_date', 'end_date', 'delivery_date', 'payment_term_date']);
   const DATETIMES = new Set(['create_date', 'write_date']);
 
   const api = {
@@ -50,6 +50,7 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
     },
     remove(model, id) { db.get(model).delete(id); },
     stock: new Map(), // `${location}:${product}` -> qty
+    fail500: new Set(), // fields that make search_read answer 500 (a Fulfil-side error, not an unknown field)
     ignoreLocations: false,
   };
 
@@ -105,6 +106,7 @@ export function createFakeFulfil({ key = 'test-key', auth = 'x-api-key' } = {}) 
     try {
       let recs = [...db.get(model).values()].filter((r) => match(model, r, b.filters || []));
       if (m[2] === 'search_count') return send(200, recs.length);
+      for (const f of b.fields || []) if (api.fail500.has(f)) return send(500, { message: 'Internal server error' });
       for (const f of b.fields || []) if (!known.has(f)) return send(400, { message: `Unknown field "${f}" on ${model}` });
       recs.sort((x, y) => x.id - y.id);
       recs = recs.slice(b.offset || 0, (b.offset || 0) + (b.limit || 1000));

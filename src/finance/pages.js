@@ -5,15 +5,27 @@ import * as q from './queries.js';
 import * as a from './analysis.js';
 import { incomeStatement, monthEndSeries } from './ledger.js';
 import { exceptions } from './exceptions.js';
-import { todayET } from './sync.js';
+import { todayET, backfillFrom } from './sync.js';
 
 export const SECTIONS = ['overview', 'receivables', 'sales', 'margin', 'payables', 'cash', 'inventory', 'purchasing', 'budget', 'ledger'];
 
 const ymd = /^\d{4}-\d{2}-\d{2}$/;
-function params(p = {}) {
+const monthsBackFrom = (d, n) => { const t = new Date(Date.parse(`${d.slice(0, 7)}-01T00:00:00Z`)); t.setUTCMonth(t.getUTCMonth() - n); return t.toISOString().slice(0, 10); };
+// The page's period: a preset (worked out here, on Valley's Eastern-time calendar) or explicit from/to. Never before
+// the start of the synced history, so "All history" and long custom ranges line up with the data that exists.
+export const PERIODS = ['mtd', '3m', '5m', '12m', 'all'];
+export function params(p = {}) {
+  const today = todayET();
   const out = {};
-  if (p.from && ymd.test(p.from)) out.from = p.from;
-  if (p.to && ymd.test(p.to)) out.to = p.to;
+  if (PERIODS.includes(p.period)) {
+    out.from = { mtd: monthsBackFrom(today, 0), '3m': monthsBackFrom(today, 2), '5m': monthsBackFrom(today, 4), '12m': monthsBackFrom(today, 11), all: backfillFrom() }[p.period];
+    out.to = today;
+  } else {
+    if (p.from && ymd.test(p.from)) out.from = p.from;
+    if (p.to && ymd.test(p.to)) out.to = p.to;
+  }
+  if (out.from && out.from < backfillFrom()) out.from = backfillFrom();
+  if (out.to && out.from && out.to < out.from) out.to = out.from;
   return out;
 }
 
@@ -30,12 +42,15 @@ async function monthlySales(r) {
 const BUILD = {
   async overview(r) {
     const [head, months, is, bal, ex, inv] = await Promise.all([
-      q.overview({}), monthlySales(r), incomeStatement(r.from, r.to), balanceTrend(r, ['cash', 'ar', 'ap', 'inventory']), exceptions({ limit: 12 }), a.inventoryDetail({ ...r, limit: 5 }),
+      q.overview(r), monthlySales(r), incomeStatement(r.from, r.to), balanceTrend(r, ['cash', 'ar', 'ap', 'inventory']), exceptions({ limit: 12 }), a.inventoryDetail({ ...r, limit: 5 }),
     ]);
     const cashToday = await a.cashNow(todayET());
+    const t = is.months.reduce((x, m) => ({ revenue: x.revenue + m.revenue, gross_profit: x.gross_profit + m.gross_profit, net_income: x.net_income + m.net_income }), { revenue: 0, gross_profit: 0, net_income: 0 });
     return {
       headline: head,
-      cash_today: q.money(cashToday.total), cash_accounts_found: cashToday.accounts.length,
+      period_ledger: { revenue: q.money(t.revenue), gross_profit: q.money(t.gross_profit), gross_margin_pct: t.revenue ? Math.round((t.gross_profit / t.revenue) * 1000) / 10 : null, net_income: q.money(t.net_income) },
+      journal_note: a.JOURNAL_NOTE,
+      cash_today: q.money(cashToday.total), cash_today_as_of: cashToday.as_of, cash_accounts_found: cashToday.accounts.length,
       monthly_sales: months,
       income_statement: is.months.map((m) => ({ month: m.month, revenue: q.money(m.revenue), gross_profit: q.money(m.gross_profit), gross_margin_pct: m.gross_margin_pct === null ? null : Math.round(m.gross_margin_pct * 10) / 10, net_income: q.money(m.net_income) })),
       balances: bal,
@@ -45,7 +60,7 @@ const BUILD = {
     };
   },
   async receivables(r) {
-    const [ar, late, bal, sni] = await Promise.all([q.receivables({ limit: 15 }), a.collections({ limit: 25 }), balanceTrend(r, ['ar']), a.shippedNotInvoiced({ limit: 15 })]);
+    const [ar, late, bal, sni] = await Promise.all([q.receivables({ limit: 15, ...r }), a.collections({ limit: 25 }), balanceTrend(r, ['ar']), a.shippedNotInvoiced({ limit: 15 })]);
     return { ...ar, collections: late, month_end: bal.map((x) => ({ month: x.month, ar: x.ar, partial: x.partial })), shipped_not_invoiced: sni };
   },
   async sales(r) {
@@ -57,7 +72,7 @@ const BUILD = {
   },
   margin: (r) => a.margin({ ...r, limit: 12 }),
   async payables(r) {
-    const [ap, sched, bal] = await Promise.all([q.payables({ limit: 15 }), a.payablesSchedule(), balanceTrend(r, ['ap'])]);
+    const [ap, sched, bal] = await Promise.all([q.payables({ limit: 15, ...r }), a.payablesSchedule(), balanceTrend(r, ['ap'])]);
     return { ...ap, schedule: sched, month_end: bal.map((x) => ({ month: x.month, ap: x.ap, partial: x.partial })) };
   },
   cash: (r, p) => a.cash({ ...r, other_weekly: p.other_weekly }),

@@ -6,8 +6,8 @@ import { query, migrate, financeConfigured } from './db.js';
 import { open } from './secure.js';
 import { backfillFrom, todayET } from './sync.js';
 import { accountCategories, mappingStatus } from './ledger.js';
+import { valleyCompany, companyMeta } from './company.js';
 
-const COMPANY = 'Valley Food Storage';
 export const BOOKED_SALE = ['confirmed', 'processing', 'done'];
 export const OPEN_SALE = ['confirmed', 'processing'];
 export const POSTED_INVOICE = ['posted', 'paid'];
@@ -26,6 +26,7 @@ const monthEnd = (d) => { const t = new Date(Date.parse(`${monthStart(d)}T00:00:
 export async function ready() {
   if (!financeConfigured()) throw new HttpError(503, 'Valley data is not connected yet.');
   await migrate();
+  await valleyCompany(); // keeps valley.scope (the company the views filter on) current
 }
 
 // Defaults: the last five months through today, never before the start of the synced history.
@@ -42,13 +43,15 @@ export async function meta() {
   const r = await query(`SELECT max(last_success_at) AS synced_at, bool_and(phase <> 'backfill') AS backfill_done
     FROM valley.sync_state WHERE model IN ('sale','sale_line','invoice','invoice_line','purchase','party','product')`);
   const row = r.rows[0] || {};
+  const co = companyMeta(await valleyCompany());
+  const notes = [co.company_note, row.backfill_done ? null : 'A sync from Fulfil is still loading history, so these figures may be incomplete.'].filter(Boolean);
   return {
-    company: COMPANY,
+    ...co,
     source: 'Fulfil (system of record for Valley)',
     data_synced_at: row.synced_at || null,
     history_from: backfillFrom(),
     account_mapping: await mappingStatus(),
-    ...(row.backfill_done ? {} : { note: 'The first sync from Fulfil is still running, so these figures are incomplete.' }),
+    ...(notes.length ? { note: notes.join(' ') } : {}),
   };
 }
 
@@ -81,8 +84,8 @@ export async function dataStatus() {
 async function monthFigures(from, to) {
   const [inv, so, po] = await Promise.all([
     query(`SELECT coalesce(sum(net_untaxed),0) AS v, count(*)::int AS n FROM valley.v_invoice WHERE side='out' AND state = ANY($3) AND invoice_date BETWEEN $1 AND $2`, [from, to, POSTED_INVOICE]),
-    query(`SELECT coalesce(sum(untaxed_amount),0) AS v, count(*)::int AS n FROM valley.sale WHERE state = ANY($3) AND sale_date BETWEEN $1 AND $2`, [from, to, BOOKED_SALE]),
-    query(`SELECT coalesce(sum(untaxed_amount),0) AS v, count(*)::int AS n FROM valley.purchase WHERE state = ANY($3) AND purchase_date BETWEEN $1 AND $2`, [from, to, [...OPEN_PO, 'done']]),
+    query(`SELECT coalesce(sum(untaxed_amount),0) AS v, count(*)::int AS n FROM valley.v_sale WHERE state = ANY($3) AND sale_date BETWEEN $1 AND $2`, [from, to, BOOKED_SALE]),
+    query(`SELECT coalesce(sum(untaxed_amount),0) AS v, count(*)::int AS n FROM valley.v_purchase WHERE state = ANY($3) AND purchase_date BETWEEN $1 AND $2`, [from, to, [...OPEN_PO, 'done']]),
   ]);
   return {
     from, to,
@@ -92,17 +95,44 @@ async function monthFigures(from, to) {
   };
 }
 
-export async function overview({ month } = {}) {
+// The period to compare [from, to] with. A period that starts on the 1st is compared with the same days N months
+// earlier (Dec 1-4 with Nov 1-4; Oct 1-Dec 4 with Jul 1-Sep 4); any other period with the equal-length period just
+// before it. "complete" is false when that period starts before the synced history (then there is nothing to compare).
+export function priorPeriod(from, to) {
+  let out;
+  if (from === monthStart(from)) {
+    const n = (Number(to.slice(0, 4)) * 12 + Number(to.slice(5, 7))) - (Number(from.slice(0, 4)) * 12 + Number(from.slice(5, 7))) + 1;
+    const pFrom = monthsBack(from, n);
+    const shifted = `${monthsBack(to, n).slice(0, 8)}${to.slice(8)}`;
+    const endOfMonth = monthEnd(monthsBack(to, n));
+    out = { from: pFrom, to: to === monthEnd(to) || shifted > endOfMonth ? endOfMonth : shifted };
+  } else {
+    const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400e3) + 1;
+    out = { from: addDays(from, -days), to: addDays(from, -1) };
+  }
+  return { ...out, complete: out.from >= backfillFrom() };
+}
+
+// Headline figures. With from/to: that period against the one just before it. With month (YYYY-MM) or nothing: the
+// month (to date) against the whole prior month. Receivables, payables, inventory and open orders are as of today.
+export async function overview({ month, from, to } = {}) {
   await ready();
   const today = todayET();
   if (month && !/^\d{4}-\d{2}$/.test(month)) throw new HttpError(400, 'month must be YYYY-MM.');
-  const start = month ? `${month}-01` : monthStart(today);
-  const end = [monthEnd(start), today].sort()[0];
-  const prevStart = monthsBack(start, 1);
-  const prevEnd = addDays(start, -1);
-  const [cur, prev, ar, ap, inv, open, sni] = await Promise.all([
+  let start;
+  let end;
+  let prev;
+  if (!month && (from || to)) {
+    ({ from: start, to: end } = range({ from, to }));
+    prev = priorPeriod(start, end);
+  } else {
+    start = month ? `${month}-01` : monthStart(today);
+    end = [monthEnd(start), today].sort()[0];
+    prev = { from: monthsBack(start, 1), to: addDays(start, -1), complete: monthsBack(start, 1) >= backfillFrom() };
+  }
+  const [cur, before, ar, ap, inv, open, sni] = await Promise.all([
     monthFigures(start, end),
-    monthFigures(prevStart, prevEnd),
+    monthFigures(prev.from, prev.to),
     query(`SELECT coalesce(sum(net_to_pay),0) AS total,
         coalesce(sum(net_to_pay) FILTER (WHERE $1::date - coalesce(due_date, invoice_date) > 60),0) AS over60
       FROM valley.v_invoice WHERE side='out' AND NOT (state = ANY($2)) AND net_to_pay <> 0`, [today, CLOSED_INVOICE]),
@@ -110,19 +140,21 @@ export async function overview({ month } = {}) {
         coalesce(sum(net_to_pay) FILTER (WHERE coalesce(due_date, invoice_date) <= $1::date + 7),0) AS due7
       FROM valley.v_invoice WHERE side='in' AND NOT (state = ANY($2)) AND net_to_pay <> 0`, [today, CLOSED_INVOICE]),
     query(`SELECT as_of, coalesce(sum(value),0) AS v FROM valley.v_inventory_company WHERE as_of = (SELECT max(as_of) FROM valley.inventory_snapshot) GROUP BY as_of`),
-    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale WHERE state = ANY($1)`, [OPEN_SALE]),
-    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale WHERE state = ANY($1) AND shipment_state = 'sent' AND invoice_state = 'none'`, [BOOKED_SALE]),
+    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_sale WHERE state = ANY($1)`, [OPEN_SALE]),
+    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_sale WHERE state = ANY($1) AND shipment_state = 'sent' AND invoice_state = 'none'`, [BOOKED_SALE]),
   ]);
   return {
     ...(await meta()),
     month: start.slice(0, 7),
+    period: { from: start, to: end },
     this_period: cur,
-    prior_month: prev,
-    receivables: { open_total: money(ar.rows[0].total), over_60_days_past_due: money(ar.rows[0].over60) },
-    payables: { open_total: money(ap.rows[0].total), due_within_7_days_or_overdue: money(ap.rows[0].due7) },
+    prior_period: { ...before, complete: prev.complete },
+    prior_month: before, // older name, kept for callers that read it
+    receivables: { as_of: today, open_total: money(ar.rows[0].total), over_60_days_past_due: money(ar.rows[0].over60) },
+    payables: { as_of: today, open_total: money(ap.rows[0].total), due_within_7_days_or_overdue: money(ap.rows[0].due7) },
     inventory: inv.rows[0] ? { value: money(inv.rows[0].v), as_of: inv.rows[0].as_of, basis: 'Company total, counted once (not summed across warehouses).' } : { value: null, note: 'No inventory snapshot yet (taken nightly).' },
-    open_orders: { count: open.rows[0].n, untaxed: money(open.rows[0].v) },
-    shipped_not_invoiced: { count: sni.rows[0].n, untaxed: money(sni.rows[0].v) },
+    open_orders: { as_of: today, count: open.rows[0].n, untaxed: money(open.rows[0].v) },
+    shipped_not_invoiced: { as_of: today, count: sni.rows[0].n, untaxed: money(sni.rows[0].v) },
     amounts: 'USD, before tax',
   };
 }
@@ -149,7 +181,7 @@ export async function sales({ from, to, group_by = 'month', customer_id, product
   if (product_id) { extra.push(Number(product_id)); soWhere += ` AND l.product_id = $${3 + extra.length}`; ivWhere += ` AND l.product_id = $${3 + extra.length}`; }
   const [so, iv] = await Promise.all([
     query(`SELECT ${soKey} AS k, sum(l.amount) AS amt, sum(l.quantity) AS q, count(DISTINCT s.id)::int AS n
-      FROM valley.sale_line l JOIN valley.sale s ON s.id = l.sale_id WHERE ${soWhere} GROUP BY 1`, [...p, BOOKED_SALE, ...extra]),
+      FROM valley.sale_line l JOIN valley.v_sale s ON s.id = l.sale_id WHERE ${soWhere} GROUP BY 1`, [...p, BOOKED_SALE, ...extra]),
     group_by === 'channel' ? { rows: [] } : query(`SELECT ${ivKey} AS k, sum(l.net_amount) AS amt, sum(l.net_quantity) AS q, count(DISTINCT l.invoice_id)::int AS n
       FROM valley.v_invoice_line l WHERE ${ivWhere} GROUP BY 1`, [...p, POSTED_INVOICE, ...extra]),
   ]);
@@ -189,9 +221,9 @@ export async function openOrders({ limit } = {}) {
   const n = lim(limit, 15);
   const today = todayET();
   const [sum, by, top] = await Promise.all([
-    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v, min(sale_date) AS oldest FROM valley.sale WHERE state = ANY($1)`, [OPEN_SALE]),
-    query(`SELECT coalesce(shipment_state,'unknown') AS s, count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale WHERE state = ANY($1) GROUP BY 1 ORDER BY 3 DESC`, [OPEN_SALE]),
-    query(`SELECT id, number, party_id, sale_date, untaxed_amount, shipment_state, invoice_state FROM valley.sale WHERE state = ANY($1) ORDER BY untaxed_amount DESC NULLS LAST LIMIT $2`, [OPEN_SALE, n]),
+    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v, min(sale_date) AS oldest FROM valley.v_sale WHERE state = ANY($1)`, [OPEN_SALE]),
+    query(`SELECT coalesce(shipment_state,'unknown') AS s, count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_sale WHERE state = ANY($1) GROUP BY 1 ORDER BY 3 DESC`, [OPEN_SALE]),
+    query(`SELECT id, number, party_id, sale_date, untaxed_amount, shipment_state, invoice_state FROM valley.v_sale WHERE state = ANY($1) ORDER BY untaxed_amount DESC NULLS LAST LIMIT $2`, [OPEN_SALE, n]),
   ]);
   const names = await partyNames(top.rows.map((x) => x.party_id));
   return {
@@ -228,27 +260,69 @@ async function aging(side, limit) {
   ]);
   const names = await partyNames(top.rows.map((x) => x.party_id));
   const row = b.rows[0];
+  const estimated = (await query(`SELECT bool_or(to_pay_estimated) AS e ${base}`, [side, CLOSED_INVOICE])).rows[0].e;
   return {
     ...(await meta()), as_of: today,
+    ...(estimated ? { open_amount_note: ESTIMATED_NOTE } : {}),
     open_invoices: row.n,
     aging: { current: money(row.current), d1_30: money(row.d1_30), d31_60: money(row.d31_60), d61_90: money(row.d61_90), d90_plus: money(row.d90_plus), total: money(row.total) },
     due_next_7_days: money(due.rows[0].next7), due_in_8_to_14_days: money(due.rows[0].next8_14),
     [side === 'out' ? 'largest_customers' : 'largest_suppliers']: top.rows.map((x) => ({
       party_id: x.party_id, name: nameOf(names, x.party_id), open: money(x.total), past_due: money(x.past_due || 0), oldest_due_date: x.oldest_due, invoices: x.n,
     })),
-    basis: 'Open posted invoices, aged by due date (invoice date when no due date). Credit notes subtract.',
+    basis: 'Open posted invoices as of today, aged by due date (Fulfil\'s due date, else the journal maturity date, else the invoice date). Credit notes subtract.',
   };
 }
 
-export async function receivables({ limit } = {}) {
+// Invoices (side 'out') or bills ('in') dated in the period: what was invoiced, credited, and how much of it is still
+// open today. These follow the selected period; the aging above is always as of today.
+export async function periodActivity(side, { from, to } = {}) {
+  const r = range({ from, to });
+  const [t, m] = await Promise.all([
+    query(`SELECT coalesce(sum(net_total) FILTER (WHERE sign > 0),0) AS invoiced, count(*) FILTER (WHERE sign > 0)::int AS n,
+        coalesce(-sum(net_total) FILTER (WHERE sign < 0),0) AS credited, count(*) FILTER (WHERE sign < 0)::int AS cn,
+        coalesce(sum(net_to_pay) FILTER (WHERE NOT (state = ANY($4))),0) AS still_open,
+        bool_or(to_pay_estimated) AS estimated
+      FROM valley.v_invoice WHERE side = $1 AND state = ANY($5) AND invoice_date BETWEEN $2 AND $3`, [side, r.from, r.to, CLOSED_INVOICE, POSTED_INVOICE]),
+    query(`SELECT to_char(date_trunc('month', invoice_date),'YYYY-MM') AS month, coalesce(sum(net_total),0) AS net,
+        coalesce(sum(net_to_pay) FILTER (WHERE NOT (state = ANY($4))),0) AS still_open
+      FROM valley.v_invoice WHERE side = $1 AND state = ANY($5) AND invoice_date BETWEEN $2 AND $3 GROUP BY 1 ORDER BY 1`, [side, r.from, r.to, CLOSED_INVOICE, POSTED_INVOICE]),
+  ]);
+  const x = t.rows[0];
+  const net = Number(x.invoiced) - Number(x.credited);
+  const days = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 86400e3) + 1;
+  return {
+    from: r.from, to: r.to, days,
+    invoiced: money(x.invoiced), invoices: x.n, credited: money(x.credited), credit_notes: x.cn, net: money(net),
+    still_open: money(x.still_open), settled: money(net - Number(x.still_open)),
+    by_month: m.rows.map((y) => ({ month: y.month, net: money(y.net), still_open: money(y.still_open) })),
+    ...(x.estimated ? { estimated: true } : {}),
+    basis: 'Posted invoices dated in the period, tax included; credit notes subtract. "Still open" is what remains unpaid today; "settled" is the rest (paid or credited since).',
+  };
+}
+
+const ESTIMATED_NOTE = 'Fulfil\'s amount to pay is not synced for some open invoices, so their full total is counted as open (part payments are not reflected).';
+
+export async function receivables({ limit, from, to } = {}) {
   const out = await aging('out', limit);
-  const last90 = await query(`SELECT coalesce(sum(net_total),0) AS v FROM valley.v_invoice WHERE side='out' AND state = ANY($1) AND invoice_date > $2::date - 90 AND invoice_date <= $2::date`, [POSTED_INVOICE, todayET()]);
+  const today = todayET();
+  const last90 = await query(`SELECT coalesce(sum(net_total),0) AS v FROM valley.v_invoice WHERE side='out' AND state = ANY($1) AND invoice_date > $2::date - 90 AND invoice_date <= $2::date`, [POSTED_INVOICE, today]);
   const daily = Number(last90.rows[0].v) / 90;
   out.dso_days = daily > 0 ? Math.round(out.aging.total / daily) : null;
+  if (from || to) {
+    out.period = await periodActivity('out', { from, to });
+    // DSO on the period's sales: open receivables today ÷ average daily invoicing in the period.
+    const pd = out.period.net / out.period.days;
+    out.period.dso_days = pd > 0 ? Math.round(out.aging.total / pd) : null;
+  }
   return out;
 }
 
-export const payables = ({ limit } = {}) => aging('in', limit);
+export async function payables({ limit, from, to } = {}) {
+  const out = await aging('in', limit);
+  if (from || to) out.period = await periodActivity('in', { from, to });
+  return out;
+}
 
 // ---------------------------------------------------------------- purchasing and receiving
 export async function purchasing({ from, to, limit } = {}) {
@@ -256,22 +330,29 @@ export async function purchasing({ from, to, limit } = {}) {
   const r = range({ from, to });
   const n = lim(limit, 15);
   const today = todayET();
-  const [monthly, open, suppliers, receipts, late] = await Promise.all([
+  const [monthly, open, suppliers, receipts, late, billed] = await Promise.all([
     query(`SELECT to_char(date_trunc('month', purchase_date),'YYYY-MM') AS m, count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v
-      FROM valley.purchase WHERE state = ANY($3) AND purchase_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`, [r.from, r.to, [...OPEN_PO, 'done']]),
-    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.purchase WHERE state = ANY($1)`, [OPEN_PO]),
-    query(`SELECT party_id, count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.purchase WHERE state = ANY($3) AND purchase_date BETWEEN $1 AND $2
+      FROM valley.v_purchase WHERE state = ANY($3) AND purchase_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`, [r.from, r.to, [...OPEN_PO, 'done']]),
+    query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_purchase WHERE state = ANY($1)`, [OPEN_PO]),
+    query(`SELECT party_id, count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_purchase WHERE state = ANY($3) AND purchase_date BETWEEN $1 AND $2
       GROUP BY 1 ORDER BY 3 DESC LIMIT $4`, [r.from, r.to, [...OPEN_PO, 'done'], n]),
     query(`SELECT to_char(date_trunc('month', effective_date),'YYYY-MM') AS m, count(*)::int AS n FROM valley.shipment_in
       WHERE state = 'done' AND effective_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`, [r.from, r.to]),
     query(`SELECT id, number, party_id, planned_date, state FROM valley.shipment_in
       WHERE state NOT IN ('done','cancel','cancelled') AND planned_date < $1 ORDER BY planned_date LIMIT $2`, [today, n]),
+    periodActivity('in', r),
   ]);
+  const ordered = monthly.rows.reduce((t, x) => ({ n: t.n + x.n, v: t.v + Number(x.v) }), { n: 0, v: 0 });
   const names = await partyNames([...suppliers.rows.map((x) => x.party_id), ...late.rows.map((x) => x.party_id)]);
   return {
     ...(await meta()), from: r.from, to: r.to,
+    period: {
+      purchase_orders: ordered.n, ordered_untaxed: money(ordered.v),
+      received_shipments: receipts.rows.reduce((t, x) => t + x.n, 0),
+      supplier_bills: billed.invoices, billed_total: billed.net,
+    },
     purchase_orders_by_month: monthly.rows.map((x) => ({ month: x.m, count: x.n, untaxed: money(x.v) })),
-    open_purchase_orders: { count: open.rows[0].n, untaxed: money(open.rows[0].v) },
+    open_purchase_orders: { as_of: today, count: open.rows[0].n, untaxed: money(open.rows[0].v) },
     top_suppliers: suppliers.rows.map((x) => ({ supplier_id: x.party_id, supplier: nameOf(names, x.party_id), purchase_orders: x.n, untaxed: money(x.v) })),
     receipts_by_month: receipts.rows.map((x) => ({ month: x.m, received_shipments: x.n })),
     late_receipts: late.rows.map((x) => ({ number: x.number, supplier: nameOf(names, x.party_id), planned_date: x.planned_date, days_late: Math.round((Date.parse(today) - Date.parse(x.planned_date)) / 86400e3), state: x.state })),
@@ -343,8 +424,8 @@ export async function inventory({ query: q, location_id, limit } = {}) {
 // ---------------------------------------------------------------- customers
 async function activeParties(from) {
   const r = await query(`SELECT DISTINCT party_id FROM (
-      SELECT party_id FROM valley.sale WHERE sale_date >= $1 OR state = ANY($2)
-      UNION SELECT party_id FROM valley.invoice WHERE invoice_date >= $1 AND type LIKE 'out%') x WHERE party_id IS NOT NULL`, [from, OPEN_SALE]);
+      SELECT party_id FROM valley.v_sale WHERE sale_date >= $1 OR state = ANY($2)
+      UNION SELECT party_id FROM valley.v_invoice WHERE invoice_date >= $1 AND side = 'out') x WHERE party_id IS NOT NULL`, [from, OPEN_SALE]);
   return r.rows.map((x) => x.party_id);
 }
 
@@ -362,9 +443,9 @@ export async function customers({ query: q, from, to, limit } = {}) {
   }
   const stats = await query(`
     WITH inv AS (SELECT party_id, sum(net_untaxed) AS v FROM valley.v_invoice WHERE side='out' AND state = ANY($4) AND invoice_date BETWEEN $2 AND $3 GROUP BY 1),
-         so AS (SELECT party_id, sum(untaxed_amount) AS v FROM valley.sale WHERE state = ANY($5) AND sale_date BETWEEN $2 AND $3 GROUP BY 1),
+         so AS (SELECT party_id, sum(untaxed_amount) AS v FROM valley.v_sale WHERE state = ANY($5) AND sale_date BETWEEN $2 AND $3 GROUP BY 1),
          ar AS (SELECT party_id, sum(net_to_pay) AS v FROM valley.v_invoice WHERE side='out' AND NOT (state = ANY($6)) AND net_to_pay <> 0 GROUP BY 1),
-         lo AS (SELECT party_id, max(sale_date) AS d FROM valley.sale WHERE state = ANY($5) GROUP BY 1)
+         lo AS (SELECT party_id, max(sale_date) AS d FROM valley.v_sale WHERE state = ANY($5) GROUP BY 1)
     SELECT p.id, coalesce(inv.v,0) AS invoiced, coalesce(so.v,0) AS booked, coalesce(ar.v,0) AS open_ar, lo.d AS last_order
     FROM unnest($1::bigint[]) AS p(id)
       LEFT JOIN inv ON inv.party_id = p.id LEFT JOIN so ON so.party_id = p.id LEFT JOIN ar ON ar.party_id = p.id LEFT JOIN lo ON lo.party_id = p.id
@@ -386,7 +467,7 @@ export async function customer({ customer_id, from, to } = {}) {
   const [monthly, products, orders, ar] = await Promise.all([
     sales({ from: r.from, to: r.to, group_by: 'month', customer_id: id }),
     sales({ from: r.from, to: r.to, group_by: 'product', customer_id: id, limit: 10 }),
-    query(`SELECT number, sale_date, untaxed_amount, shipment_state, invoice_state FROM valley.sale WHERE party_id = $1 AND state = ANY($2) ORDER BY sale_date`, [id, OPEN_SALE]),
+    query(`SELECT number, sale_date, untaxed_amount, shipment_state, invoice_state FROM valley.v_sale WHERE party_id = $1 AND state = ANY($2) ORDER BY sale_date`, [id, OPEN_SALE]),
     query(`SELECT number, invoice_date, due_date, net_to_pay, $3::date - coalesce(due_date, invoice_date) AS days_past_due
       FROM valley.v_invoice WHERE party_id = $1 AND side='out' AND NOT (state = ANY($2)) AND net_to_pay <> 0 ORDER BY coalesce(due_date, invoice_date)`, [id, CLOSED_INVOICE, todayET()]),
   ]);
@@ -411,7 +492,7 @@ export async function ledger({ from, to, group_by = 'account', account_code } = 
   const rows = await query(`
     SELECT ${monthCol} AS month, a.id, a.code, a.name,
       coalesce(sum(ml.debit),0) AS debit, coalesce(sum(ml.credit),0) AS credit
-    FROM valley.move_line ml
+    FROM valley.v_move_line ml
       LEFT JOIN valley.move m ON m.id = ml.move_id
       LEFT JOIN valley.account a ON a.id = ml.account_id
     WHERE ${where}

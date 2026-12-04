@@ -52,10 +52,10 @@ export async function exceptions({ limit = 12 } = {}) {
   }, out);
 
   await safe(async () => {
-    const r = (await query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale
+    const r = (await query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_sale
       WHERE state = ANY($1) AND shipment_state = 'sent' AND coalesce(invoice_state,'none') = 'none' AND sale_date <= $2::date - $3::int`, [BOOKED_SALE, today, T.shipped_not_invoiced_days])).rows[0];
     if (r.n) out.push({ severity: 'serious', area: 'sales', title: `${r.n} shipped order${r.n > 1 ? 's' : ''} not invoiced`, detail: `${usd(r.v)} shipped but not billed yet.`, link: '/valley#sales' });
-    const o = (await query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.sale
+    const o = (await query(`SELECT count(*)::int AS n, coalesce(sum(untaxed_amount),0) AS v FROM valley.v_sale
       WHERE state = ANY($1) AND coalesce(shipment_state,'waiting') <> 'sent' AND sale_date < $2::date - $3::int`, [OPEN_SALE, today, T.open_order_days])).rows[0];
     if (o.n) out.push({ severity: 'warning', area: 'sales', title: `${o.n} order${o.n > 1 ? 's' : ''} open more than ${T.open_order_days} days without shipping`, detail: `${usd(o.v)} waiting to ship.`, link: '/valley#sales' });
   }, out);
