@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect a source · Dashboard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="page">
+    <div class="section-head"><h2>Connect a source</h2></div>
+    <p class="muted connect-intro">Link the accounts <span class="agent-name">Fred</span> reads. Passwords and sign-ins are encrypted on the server the moment you save them. This page never shows them again, and Claude and agents only ever see whether a source is connected.</p>
+    <div id="flash"></div>
+    <div id="setup"></div>
+    <div class="connect-grid" id="cards" aria-busy="true"><div class="panel skeleton connect-skel"></div><div class="panel skeleton connect-skel"></div></div>
+    <section class="panel" id="audit-panel">
+      <h2>Connection history</h2>
+      <p class="muted">Every connect, replace and disconnect on this page: who, which source and when. Secrets are never recorded.</p>
+      <ul class="list" id="audit"></ul>
+    </section>
+  </main>
+  <script type="module" src="/js/connect.js"></script>
+</body>
+</html>
