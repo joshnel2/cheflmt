@@ -77,6 +77,15 @@ body {
   text-rendering: optimizeLegibility;
   overscroll-behavior-y: none;
 }
+/* Auth gate: on pages that require a signed-in user, keep the content hidden until
+   /api/me confirms the session (loadMe adds .auth-ready). This stops a logged-out
+   load from flashing signed-in content for a moment before redirecting to /login.
+   Only the warm background shows during the brief check (common.js has a 5s JS
+   failsafe that reveals it if the check never resolves). */
+html[data-auth="require"]:not(.auth-ready) .page,
+html[data-auth="require"]:not(.auth-ready) .topbar,
+html[data-auth="require"]:not(.auth-ready) .tabbar { visibility: hidden; }
+
 /* A gentle entrance on load. JS-independent: it always ends at opacity 1, so a
    script error can never leave the page hidden. Disabled under reduced-motion below. */
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }

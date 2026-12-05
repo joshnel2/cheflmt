@@ -1,6 +1,9 @@
 // Shared front-end helpers. No framework.
 export const state = { me: null, csrf: null };
 
+// Failsafe: never leave a gated page hidden for more than 5s, even if /api/me hangs.
+try { setTimeout(() => document.documentElement.classList.add('auth-ready'), 5000); } catch { /* no window */ }
+
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -28,10 +31,20 @@ export async function api(path, { method = 'GET', body, raw, headers = {} } = {}
 }
 
 export async function loadMe() {
-  const me = await api('/api/me');
-  state.me = me;
-  state.csrf = me.csrf;
-  return me;
+  try {
+    const me = await api('/api/me');
+    state.me = me;
+    state.csrf = me.csrf;
+    // Auth confirmed: reveal the page (gated pages stay hidden until now so a
+    // logged-out load never flashes signed-in content before redirecting).
+    document.documentElement.classList.add('auth-ready');
+    return me;
+  } catch (e) {
+    // A 401 already redirected to /login in api(); for any other failure reveal
+    // the page anyway so it can't get stuck on a blank gate.
+    if (!/Signed out/.test(e.message)) document.documentElement.classList.add('auth-ready');
+    throw e;
+  }
 }
 
 export function toast(msg, kind = 'ok') {
