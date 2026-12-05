@@ -1,3 +1,8 @@
+/* Self-hosted Latin subsets of Inter + Fraunces (replaces Google Fonts; en-US only).
+   Both are variable fonts, so a single file covers every weight. */
+@font-face{font-family:'Inter';font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+@font-face{font-family:'Fraunces';font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/fraunces.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}
+
 /* Dashboard — warm, calm, legible. */
 :root {
   --bg: #f5f1ea;
@@ -58,7 +63,7 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; scroll-behavior: smooth; }
 body {
   font-family: var(--sans);
   font-size: 15px;
@@ -68,7 +73,17 @@ body {
   background-attachment: fixed;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior-y: none;
 }
+/* A gentle entrance on load. JS-independent: it always ends at opacity 1, so a
+   script error can never leave the page hidden. Disabled under reduced-motion below. */
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.page, .auth-card { animation: rise .32s cubic-bezier(.22, .61, .36, 1) both; }
+/* Momentum scrolling inside the horizontal scrollers (tables, filter rows). */
+.panel > table.data, .filters, .seg, .periods { -webkit-overflow-scrolling: touch; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 a { color: var(--forest); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1, h2, h3, h4 { font-family: var(--serif); font-weight: 600; letter-spacing: -.01em; margin: 0; }
@@ -478,8 +493,12 @@ table.data tr.low td { background: color-mix(in srgb, var(--danger-soft) 60%, tr
   }
   .tabbar a:hover { text-decoration: none; }
   .tabbar a svg { width: 22px; height: 22px; display: block; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  .tabbar a { position: relative; transition: color .15s ease; }
   .tabbar a.on { color: var(--accent); }
+  .tabbar a.on::before { content: ""; position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 26px; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
+  .tabbar a.on svg { stroke-width: 2.1; }
   .tabbar a:active { background: var(--surface-2); }
+  .tabbar a:active svg { transform: scale(.92); transition: transform .1s ease; }
 }
 
 /* very narrow phones */
